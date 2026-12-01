@@ -4,6 +4,10 @@
 
 namespace core::webview::events {
 
+struct ClearDiskCacheRequestedEvent {
+  std::function<void(std::expected<void, std::string>)> completion;
+};
+
 // WebView响应事件
 struct WebViewResponseEvent {
   std::string response;

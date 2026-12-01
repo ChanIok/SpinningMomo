@@ -32,6 +32,11 @@ auto handle_toggle_visibility_event(core::AppState& state) -> void {
 auto register_system_handlers(core::AppState& app_state) -> void {
   using namespace core::events;
 
+  subscribe<core::webview::events::ClearDiskCacheRequestedEvent>(
+      app_state, [&app_state](const core::webview::events::ClearDiskCacheRequestedEvent& event) {
+        core::webview::handle_clear_disk_cache_requested(app_state, event);
+      });
+
   subscribe<ui::floating_window::events::HideEvent>(
       app_state, [&app_state](const ui::floating_window::events::HideEvent&) {
         handle_hide_event(app_state);

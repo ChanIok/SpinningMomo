@@ -22,7 +22,7 @@ const handleMenuClick = (key: SettingsPageKey) => {
 </script>
 
 <template>
-  <div class="flex h-full w-48 flex-col border-r border-border/40 lg:w-56 2xl:w-64">
+  <div class="flex h-full w-48 flex-col lg:w-56 2xl:w-64">
     <ScrollArea class="h-full w-full flex-1">
       <div class="p-4 pr-3">
         <nav class="flex-1">

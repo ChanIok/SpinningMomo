@@ -8,11 +8,22 @@
 #include "core/rpc/state.hpp"
 #include "core/rpc/types.hpp"
 #include "core/state/app_state.hpp"
+#include "core/webview/webview.hpp"
 #include "features/settings/background.hpp"
 #include "features/settings/settings.hpp"
 #include "features/settings/types.hpp"
 
 namespace core::rpc::endpoints::settings {
+
+auto handle_clear_interface_cache(core::AppState& app_state, const EmptyParams&)
+    -> asio::awaitable<core::rpc::RpcResult<bool>> {
+  auto result = co_await core::webview::clear_disk_cache(app_state);
+  if (!result) {
+    co_return std::unexpected(core::rpc::RpcError{
+        .code = static_cast<int>(core::rpc::ErrorCode::ServerError), .message = result.error()});
+  }
+  co_return true;
+}
 
 auto handle_get_settings(core::AppState& app_state,
                          [[maybe_unused]] const features::settings::GetSettingsParams& params)
@@ -91,6 +102,11 @@ auto handle_remove_background([[maybe_unused]] core::AppState& app_state,
 }
 
 auto register_all(core::AppState& app_state) -> void {
+  core::rpc::register_method<EmptyParams, bool>(
+      app_state, app_state.rpc->registry, "settings.clearInterfaceCache",
+      handle_clear_interface_cache, "Clear the embedded interface disk cache",
+      core::rpc::AccessLevel::local);
+
   // 读取设置只用于页面初始化；修改设置和文件操作接口继续保持 local。
   core::rpc::register_method<features::settings::GetSettingsParams,
                              features::settings::GetSettingsResult>(

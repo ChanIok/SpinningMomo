@@ -40,6 +40,11 @@ export const settingsApi = {
     await call('settings.patch', { patch })
   },
 
+  clearInterfaceCache: async (): Promise<void> => {
+    // 等待 WebView2 完成回调，不用默认 RPC 超时提前结束清理状态。
+    await call<boolean>('settings.clearInterfaceCache', {}, 0)
+  },
+
   getLanAccessInfo: async (): Promise<LanAccessInfo> => {
     // 后端返回实时网卡和服务状态，前端不缓存旧地址。
     return call<LanAccessInfo>('lanAccess.getInfo')

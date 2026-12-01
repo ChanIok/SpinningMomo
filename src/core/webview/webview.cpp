@@ -2,18 +2,66 @@
 
 #include "vendor/std.hpp"
 
+#include "vendor/asio.hpp"
 #include "vendor/webview2.hpp"
 #include "vendor/wil.hpp"
 #include "vendor/windows.hpp"
 #include "vendor/windows/windowsx.hpp"
+#include "vendor/windows/wrl.hpp"
 
+#include "core/events/events.hpp"
 #include "core/state/app_state.hpp"
+#include "core/webview/events.hpp"
 #include "core/webview/host.hpp"
 #include "core/webview/state.hpp"
 #include "utils/logger/logger.hpp"
 #include "utils/string/string.hpp"
 
-namespace core::webview::detail {
+namespace core::webview {
+
+namespace {
+
+auto snapshot_virtual_host_folder_mappings(core::AppState& state)
+    -> std::pair<std::unordered_map<std::wstring, core::webview::VirtualHostFolderMapping>,
+                 std::unordered_map<std::wstring, core::webview::VirtualHostFolderMapping>> {
+  auto& resources = state.webview->resources;
+
+  std::lock_guard<std::mutex> lock(resources.virtual_host_folder_mappings_mutex);
+  return {resources.virtual_host_folder_mappings, resources.applied_virtual_host_folder_mappings};
+}
+
+auto store_applied_virtual_host_folder_mappings(
+    core::AppState& state,
+    std::unordered_map<std::wstring, core::webview::VirtualHostFolderMapping> applied_mappings)
+    -> void {
+  auto& resources = state.webview->resources;
+
+  std::lock_guard<std::mutex> lock(resources.virtual_host_folder_mappings_mutex);
+  resources.applied_virtual_host_folder_mappings = std::move(applied_mappings);
+}
+
+auto clear_applied_virtual_host_folder_mappings(core::AppState& state) -> void {
+  auto& resources = state.webview->resources;
+
+  std::lock_guard<std::mutex> lock(resources.virtual_host_folder_mappings_mutex);
+  resources.applied_virtual_host_folder_mappings.clear();
+}
+
+auto cache_clear_error(std::string_view action, HRESULT hr) -> std::unexpected<std::string> {
+  return std::unexpected(std::format("{} (HRESULT: 0x{:08X})", action, static_cast<unsigned>(hr)));
+}
+
+// 完成回调和视图关闭都在 UI 线程执行；每个请求只允许交付一次结果。
+auto finish_disk_cache_clear(core::AppState& state, std::uint64_t request_id,
+                             std::expected<void, std::string> result) -> void {
+  auto& cache_clear = state.webview->cache_clear;
+  if (cache_clear.request_id != request_id) {
+    return;
+  }
+  if (auto completion = std::exchange(cache_clear.completion, {})) {
+    completion(std::move(result));
+  }
+}
 
 auto to_mouse_virtual_keys(WPARAM wparam) -> COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS {
   COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS keys = COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE;
@@ -97,39 +145,7 @@ auto to_non_client_hit_test(COREWEBVIEW2_NON_CLIENT_REGION_KIND kind) -> LRESULT
   }
 }
 
-}  // namespace core::webview::detail
-
-namespace core::webview {
-
-namespace detail {
-
-auto snapshot_virtual_host_folder_mappings(core::AppState& state)
-    -> std::pair<std::unordered_map<std::wstring, core::webview::VirtualHostFolderMapping>,
-                 std::unordered_map<std::wstring, core::webview::VirtualHostFolderMapping>> {
-  auto& resources = state.webview->resources;
-
-  std::lock_guard<std::mutex> lock(resources.virtual_host_folder_mappings_mutex);
-  return {resources.virtual_host_folder_mappings, resources.applied_virtual_host_folder_mappings};
-}
-
-auto store_applied_virtual_host_folder_mappings(
-    core::AppState& state,
-    std::unordered_map<std::wstring, core::webview::VirtualHostFolderMapping> applied_mappings)
-    -> void {
-  auto& resources = state.webview->resources;
-
-  std::lock_guard<std::mutex> lock(resources.virtual_host_folder_mappings_mutex);
-  resources.applied_virtual_host_folder_mappings = std::move(applied_mappings);
-}
-
-auto clear_applied_virtual_host_folder_mappings(core::AppState& state) -> void {
-  auto& resources = state.webview->resources;
-
-  std::lock_guard<std::mutex> lock(resources.virtual_host_folder_mappings_mutex);
-  resources.applied_virtual_host_folder_mappings.clear();
-}
-
-}  // namespace detail
+}  // namespace
 
 auto get_runtime_version() -> std::expected<std::string, std::string> {
   LPWSTR version_raw = nullptr;
@@ -178,6 +194,53 @@ auto initialize(core::AppState& state, HWND webview_hwnd) -> std::expected<void,
   }
 }
 
+auto shutdown(core::AppState& state) -> void {
+  auto& webview_state = *state.webview;
+  auto& resources = webview_state.resources;
+
+  // 关闭或重建视图时结束请求等待；底层清理仍由 WebView2 管理。
+  auto& cache_clear = webview_state.cache_clear;
+  ++cache_clear.request_id;
+  if (auto completion = std::exchange(cache_clear.completion, {})) {
+    completion(std::unexpected("WebView closed before cache clearing completed"));
+  }
+
+  if (resources.composition_controller && resources.cursor_changed_token.value != 0) {
+    auto hr =
+        resources.composition_controller->remove_CursorChanged(resources.cursor_changed_token);
+    if (FAILED(hr)) {
+      Logger().warn("Failed to remove WebView composition cursor handler: {}", hr);
+    }
+  }
+  resources.cursor_changed_token = {};
+
+  if (resources.composition_cursor) {
+    SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+    DestroyCursor(resources.composition_cursor);
+    resources.composition_cursor = nullptr;
+  }
+
+  if (resources.controller) {
+    resources.controller.get()->Close();
+  }
+
+  resources.webview.reset();
+  resources.composition_controller4.reset();
+  resources.composition_controller.reset();
+  resources.controller.reset();
+  resources.environment.reset();
+  clear_applied_virtual_host_folder_mappings(state);
+  core::webview::host::reset_host_runtime(state);
+
+  webview_state.is_initialized = false;
+  webview_state.is_ready = false;
+  webview_state.has_initial_content = false;
+  webview_state.window.is_visible = false;
+  webview_state.reveal_after_initial_navigation = {};
+
+  Logger().info("WebView shutdown completed");
+}
+
 auto resize_webview(core::AppState& state, int width, int height) -> void {
   auto& webview_state = *state.webview;
 
@@ -209,44 +272,11 @@ auto navigate_to_url(core::AppState& state, const std::wstring& url)
   return {};
 }
 
-auto shutdown(core::AppState& state) -> void {
-  auto& webview_state = *state.webview;
-  auto& resources = webview_state.resources;
-
-  if (resources.composition_controller && resources.cursor_changed_token.value != 0) {
-    auto hr =
-        resources.composition_controller->remove_CursorChanged(resources.cursor_changed_token);
-    if (FAILED(hr)) {
-      Logger().warn("Failed to remove WebView composition cursor handler: {}", hr);
-    }
-  }
-  resources.cursor_changed_token = {};
-
-  if (resources.composition_cursor) {
-    SetCursor(LoadCursorW(nullptr, IDC_ARROW));
-    DestroyCursor(resources.composition_cursor);
-    resources.composition_cursor = nullptr;
-  }
-
-  if (resources.controller) {
-    resources.controller.get()->Close();
-  }
-
-  resources.webview.reset();
-  resources.composition_controller4.reset();
-  resources.composition_controller.reset();
-  resources.controller.reset();
-  resources.environment.reset();
-  detail::clear_applied_virtual_host_folder_mappings(state);
-  core::webview::host::reset_host_runtime(state);
-
-  webview_state.is_initialized = false;
-  webview_state.is_ready = false;
-  webview_state.has_initial_content = false;
-  webview_state.window.is_visible = false;
-  webview_state.reveal_after_initial_navigation = {};
-
-  Logger().info("WebView shutdown completed");
+auto send_message(core::AppState& state, const std::string& message)
+    -> std::expected<std::string, std::string> {
+  // 这是一个简化版本，实际应该实现完整的请求-响应机制
+  post_message(state, message);
+  return std::string("Message sent");
 }
 
 auto post_message(core::AppState& state, const std::string& message) -> void {
@@ -365,11 +395,11 @@ auto reconcile_virtual_host_folder_mappings(core::AppState& state) -> void {
 
   auto* webview = state.webview->resources.webview.get();
   if (!webview) {
-    detail::clear_applied_virtual_host_folder_mappings(state);
+    clear_applied_virtual_host_folder_mappings(state);
     return;
   }
 
-  auto [desired_mappings, applied_mappings] = detail::snapshot_virtual_host_folder_mappings(state);
+  auto [desired_mappings, applied_mappings] = snapshot_virtual_host_folder_mappings(state);
 
   wil::com_ptr<ICoreWebView2_3> webview3;
   auto hr = webview->QueryInterface(IID_PPV_ARGS(&webview3));
@@ -419,7 +449,82 @@ auto reconcile_virtual_host_folder_mappings(core::AppState& state) -> void {
                   utils::string::ToUtf8(host_name), utils::string::ToUtf8(mapping.folder_path));
   }
 
-  detail::store_applied_virtual_host_folder_mappings(state, std::move(next_applied_mappings));
+  store_applied_virtual_host_folder_mappings(state, std::move(next_applied_mappings));
+}
+
+auto clear_disk_cache(core::AppState& state) -> asio::awaitable<std::expected<void, std::string>> {
+  auto executor = co_await asio::this_coro::executor;
+  asio::use_awaitable_t<> token;
+  co_return co_await asio::async_initiate<asio::use_awaitable_t<>,
+                                          void(std::expected<void, std::string>)>(
+      [&state, executor](auto handler) {
+        auto handler_holder = std::make_shared<decltype(handler)>(std::move(handler));
+        core::events::post(
+            state,
+            events::ClearDiskCacheRequestedEvent{
+                .completion =
+                    [executor, handler_holder](std::expected<void, std::string> result) mutable {
+                      // COM 回调只交付结果，RPC 协程继续在原异步运行时执行。
+                      asio::post(executor, [handler_holder, result = std::move(result)]() mutable {
+                        (*handler_holder)(std::move(result));
+                      });
+                    },
+            });
+      },
+      token);
+}
+
+auto handle_clear_disk_cache_requested(core::AppState& state,
+                                       const events::ClearDiskCacheRequestedEvent& event) -> void {
+  auto completion = event.completion;
+  auto& webview = *state.webview;
+  if (!webview.is_ready || !webview.resources.webview) {
+    completion(std::unexpected("WebView is not ready"));
+    return;
+  }
+  if (webview.cache_clear.completion) {
+    completion(std::unexpected("Interface cache clearing is already in progress"));
+    return;
+  }
+
+  auto webview13 = webview.resources.webview.try_query<ICoreWebView2_13>();
+  if (!webview13) {
+    completion(std::unexpected("WebView profile interface is unavailable"));
+    return;
+  }
+
+  wil::com_ptr<ICoreWebView2Profile> profile;
+  auto hr = webview13->get_Profile(profile.put());
+  if (FAILED(hr)) {
+    completion(cache_clear_error("Failed to get WebView profile", hr));
+    return;
+  }
+  auto profile2 = profile.try_query<ICoreWebView2Profile2>();
+  if (!profile2) {
+    completion(std::unexpected("WebView disk cache clearing is unavailable"));
+    return;
+  }
+
+  const auto request_id = ++webview.cache_clear.request_id;
+  webview.cache_clear.completion = std::move(completion);
+
+  auto callback = Microsoft::WRL::Callback<ICoreWebView2ClearBrowsingDataCompletedHandler>(
+      [&state, request_id](HRESULT result) -> HRESULT {
+        if (FAILED(result)) {
+          finish_disk_cache_clear(state, request_id,
+                                  cache_clear_error("Failed to clear interface cache", result));
+        } else {
+          finish_disk_cache_clear(state, request_id, {});
+        }
+        return S_OK;
+      });
+
+  // 只清资源磁盘缓存，保留 Cookies、站点存储以及应用自行管理的图库缩略图。
+  hr = profile2->ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE, callback.Get());
+  if (FAILED(hr)) {
+    finish_disk_cache_clear(state, request_id,
+                            cache_clear_error("Failed to start interface cache clearing", hr));
+  }
 }
 
 auto apply_background_mode_from_settings(core::AppState& state) -> void {
@@ -442,12 +547,12 @@ auto forward_mouse_message(core::AppState& state, HWND hwnd, UINT msg, WPARAM wp
     return false;
   }
 
-  auto event_kind = detail::to_mouse_event_kind(msg);
+  auto event_kind = to_mouse_event_kind(msg);
   if (!event_kind) {
     return false;
   }
 
-  COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS keys = detail::to_mouse_virtual_keys(wparam);
+  COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS keys = to_mouse_virtual_keys(wparam);
 
   UINT32 mouse_data = 0;
   if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {
@@ -527,14 +632,7 @@ auto hit_test_non_client_region(core::AppState& state, HWND hwnd, LPARAM lparam)
     return std::nullopt;
   }
 
-  return detail::to_non_client_hit_test(region_kind);
-}
-
-auto send_message(core::AppState& state, const std::string& message)
-    -> std::expected<std::string, std::string> {
-  // 这是一个简化版本，实际应该实现完整的请求-响应机制
-  post_message(state, message);
-  return std::string("Message sent");
+  return to_non_client_hit_test(region_kind);
 }
 
 }  // namespace core::webview

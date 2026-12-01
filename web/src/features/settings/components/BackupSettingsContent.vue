@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Download, LoaderCircle, Upload } from '@lucide/vue'
+import { Download, Eraser, LoaderCircle, Upload } from '@lucide/vue'
+import { isWebView } from '@/core/env'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,14 +24,32 @@ import {
 import { useI18n } from '@/composables/useI18n'
 import { useToast } from '@/composables/useToast'
 import { exportBackup, restoreBackup, selectBackupArchive } from '../backupApi'
-import { selectDirectory } from '../api'
+import { selectDirectory, settingsApi } from '../api'
 
 const { t } = useI18n()
 const { toast } = useToast()
 const isExporting = ref(false)
 const isRestoring = ref(false)
+const isClearingCache = ref(false)
+const canClearInterfaceCache = isWebView()
 const restoreDialogOpen = ref(false)
 const selectedBackupPath = ref('')
+
+const handleClearInterfaceCache = async () => {
+  if (isClearingCache.value) return
+
+  isClearingCache.value = true
+  try {
+    await settingsApi.clearInterfaceCache()
+    toast.success(t('settings.cache.success'))
+  } catch (error) {
+    toast.error(t('settings.cache.failed'), {
+      description: error instanceof Error ? error.message : String(error),
+    })
+  } finally {
+    isClearingCache.value = false
+  }
+}
 
 // 选择目标目录后执行完整导出，RPC 不设超时以容纳大数据库和背景文件。
 const handleExport = async () => {
@@ -88,15 +107,40 @@ const handleConfirmRestore = async () => {
 
 <template>
   <div class="w-full">
-    <div class="space-y-8">
+    <div class="space-y-4">
       <div>
         <h3 class="text-lg font-semibold text-foreground">
           {{ t('settings.backup.title') }}
         </h3>
         <p class="mt-1 text-sm text-muted-foreground">
-          {{ t('settings.backup.description') }}
+          {{
+            canClearInterfaceCache
+              ? t('settings.dataManagement.description')
+              : t('settings.backup.description')
+          }}
         </p>
       </div>
+
+      <Item v-if="canClearInterfaceCache" variant="surface" size="sm">
+        <ItemContent>
+          <ItemTitle>{{ t('settings.cache.title') }}</ItemTitle>
+          <ItemDescription class="line-clamp-none">
+            {{ t('settings.cache.description') }}
+          </ItemDescription>
+        </ItemContent>
+        <ItemActions>
+          <Button
+            variant="outline"
+            size="sm"
+            :disabled="isClearingCache || isRestoring"
+            @click="handleClearInterfaceCache"
+          >
+            <LoaderCircle v-if="isClearingCache" class="mr-2 h-4 w-4 animate-spin" />
+            <Eraser v-else class="mr-2 h-4 w-4" />
+            {{ isClearingCache ? t('settings.cache.clearing') : t('settings.cache.action') }}
+          </Button>
+        </ItemActions>
+      </Item>
 
       <div class="space-y-4">
         <ItemGroup>
@@ -141,7 +185,7 @@ const handleConfirmRestore = async () => {
           </Item>
         </ItemGroup>
 
-        <p class="px-1 text-xs leading-5 text-muted-foreground">
+        <p class="text-sm leading-5 text-muted-foreground">
           {{ t('settings.backup.scopeNotice') }}
         </p>
       </div>

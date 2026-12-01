@@ -122,6 +122,11 @@ struct WebViewConfig {
   std::wstring dev_server_url = L"http://localhost:5173";  // 开发服务器URL
 };
 
+struct DiskCacheClearState {
+  std::uint64_t request_id = 0;
+  std::function<void(std::expected<void, std::string>)> completion;
+};
+
 // WebView完整状态
 struct WebViewState {
   WindowState window;
@@ -130,6 +135,8 @@ struct WebViewState {
   WebViewConfig config;
   std::wstring pending_initial_url;
   std::move_only_function<void()> reveal_after_initial_navigation;
+  // 仅由 UI 线程读写；请求编号用于忽略关闭或重建视图后的迟到回调。
+  DiskCacheClearState cache_clear;
 
   bool is_initialized = false;
   bool is_ready = false;
