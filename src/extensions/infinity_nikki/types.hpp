@@ -212,6 +212,7 @@ struct GetInfinityNikkiMetadataNamesParams {
   std::optional<std::int64_t> light_id;
   std::optional<std::string> locale = "zh-CN";
   std::optional<std::int64_t> other_pose_id;
+  std::optional<std::int64_t> world_id;
 };
 
 struct InfinityNikkiMetadataNames {
@@ -219,6 +220,7 @@ struct InfinityNikkiMetadataNames {
   std::optional<std::string> pose_name;
   std::optional<std::string> light_name;
   std::optional<std::string> other_pose_name;
+  std::optional<std::string> world_name;
 };
 
 struct SetInfinityNikkiUserRecordParams {

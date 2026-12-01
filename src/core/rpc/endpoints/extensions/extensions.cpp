@@ -287,7 +287,7 @@ auto register_all(core::AppState& app_state) -> void {
                              ::extensions::infinity_nikki::InfinityNikkiMetadataNames>(
       app_state, app_state.rpc->registry, "extensions.infinityNikki.getMetadataNames",
       handle_infinity_nikki_get_metadata_names,
-      "Resolve localized names for Infinity Nikki metadata ids such as pose/filter/light",
+      "Resolve localized names for Infinity Nikki metadata ids such as pose/filter/light/world",
       core::rpc::AccessLevel::lan);
 
   core::rpc::register_method<::extensions::infinity_nikki::SetInfinityNikkiUserRecordParams,

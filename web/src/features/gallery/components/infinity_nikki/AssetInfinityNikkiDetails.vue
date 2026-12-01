@@ -83,6 +83,8 @@ const canShowSameOutfitDyeFillPrompt = computed(() => {
     sameOutfitDyeFillPreviewCodeValue.value === codeValueDraft.value.trim()
   )
 })
+// 当前面板实际使用的“已翻译名称”结果。
+const metadataNames = ref<InfinityNikkiMetadataNames>({})
 const hasDecodedWorld = computed(() => extracted.value?.worldId !== undefined)
 const currentWorldId = computed(() => {
   const decodedWorldId = extracted.value?.worldId
@@ -91,6 +93,10 @@ const currentWorldId = computed(() => {
 const currentWorldLabel = computed(() => {
   const worldId = currentWorldId.value
   if (!worldId) return null
+  // 名称字典不代表地图支持范围；它只增强照片解码世界的展示。
+  if (hasDecodedWorld.value && metadataNames.value.worldName) {
+    return metadataNames.value.worldName
+  }
   const configuredWorld = mapConfig.value?.worlds.find((world) => world.worldId === worldId)
   if (hasDecodedWorld.value && !configuredWorld) {
     return extracted.value?.worldName?.trim() || worldId
@@ -109,15 +115,14 @@ const currentMapLocationTarget = computed(() => {
     worldId,
   }
 })
-// 当前面板实际使用的“已翻译名称”结果。
-const metadataNames = ref<InfinityNikkiMetadataNames>({})
-// 双方动作共用原有字典请求与缓存，不按每个动作单独请求。
+// 动作、滤镜、打光和世界名称共用同一次字典请求与缓存。
 const metadataNamesCache = new Map<string, InfinityNikkiMetadataNames>()
 const metadataLookupParams = computed(() => ({
   filterId: extracted.value?.filterId,
   poseId: displayPoseId.value,
   otherPoseId: extracted.value?.multiplayer?.pose,
   lightId: extracted.value?.lightId,
+  worldId: extracted.value?.worldId,
   locale: normalizeLocaleForMetadata(locale.value),
 }))
 
@@ -526,9 +531,10 @@ function buildMetadataCacheKey(params: {
   poseId?: number
   otherPoseId?: number
   lightId?: number
+  worldId?: number
   locale: 'zh-CN' | 'en-US'
 }): string {
-  return `${params.locale}|${params.filterId ?? ''}|${params.poseId ?? ''}|${params.otherPoseId ?? ''}|${params.lightId ?? ''}`
+  return `${params.locale}|${params.filterId ?? ''}|${params.poseId ?? ''}|${params.otherPoseId ?? ''}|${params.lightId ?? ''}|${params.worldId ?? ''}`
 }
 
 function formatMetadataDisplay(idText: string | null, name: string | undefined): string | null {
@@ -547,13 +553,14 @@ function formatMetadataTitle(idText: string | null, name: string | undefined): s
 
 async function refreshMetadataNames() {
   const params = metadataLookupParams.value
-  const { filterId, poseId, otherPoseId, lightId } = params
+  const { filterId, poseId, otherPoseId, lightId, worldId } = params
 
   if (
     filterId === undefined &&
     poseId === undefined &&
     otherPoseId === undefined &&
-    lightId === undefined
+    lightId === undefined &&
+    worldId === undefined
   ) {
     // 当前资产没有相关参数时清空展示，避免沿用上一张图的结果。
     metadataNames.value = {}
@@ -572,7 +579,7 @@ async function refreshMetadataNames() {
   const result = await getInfinityNikkiMetadataNames(params)
   // 即使 result 为空对象也会缓存，避免失败场景下短时间重复请求。
   metadataNamesCache.set(cacheKey, result)
-  // 快速切图时，旧请求仅填充缓存，不覆盖当前照片的动作名称。
+  // 快速切图时，旧请求仅填充缓存，不覆盖当前照片的元数据名称。
   if (buildMetadataCacheKey(metadataLookupParams.value) === cacheKey) {
     metadataNames.value = result
   }

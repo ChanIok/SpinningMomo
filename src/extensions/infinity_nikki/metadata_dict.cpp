@@ -26,10 +26,12 @@ struct MetadataItem {
 };
 
 struct MetadataPayloadData {
-  // 与远端 JSON 的 d 字段保持一致；当前只消费详情页会展示的三类元数据。
+  // 与远端 JSON 的 d 字段保持一致；只消费详情页会展示的元数据。
   std::optional<std::unordered_map<std::string, MetadataItem>> poses;
   std::optional<std::unordered_map<std::string, MetadataItem>> filters;
   std::optional<std::unordered_map<std::string, MetadataItem>> lights;
+  // worlds 与其他分类不同，每项固定为 [中文名, 英文名]。
+  std::optional<std::unordered_map<std::string, std::array<std::string, 2>>> worlds;
 };
 
 struct MetadataPayload {
@@ -41,6 +43,7 @@ struct MetadataDictionary {
   std::unordered_map<std::string, MetadataItem> poses;
   std::unordered_map<std::string, MetadataItem> filters;
   std::unordered_map<std::string, MetadataItem> lights;
+  std::unordered_map<std::string, MetadataItem> worlds;
 };
 
 struct MetadataDictionaryCache {
@@ -114,6 +117,15 @@ auto parse_dictionary_payload(const std::string& body)
       std::move(data.filters.value_or(std::unordered_map<std::string, MetadataItem>{}));
   dictionary.lights =
       std::move(data.lights.value_or(std::unordered_map<std::string, MetadataItem>{}));
+  if (data.worlds.has_value()) {
+    for (auto& [id, names] : *data.worlds) {
+      MetadataItem item;
+      // 远端用 <.blank> 表示缺失译名，转换为空值以复用语言回退逻辑。
+      if (!names[0].empty() && names[0] != "<.blank>") item.zh = std::move(names[0]);
+      if (!names[1].empty() && names[1] != "<.blank>") item.en = std::move(names[1]);
+      dictionary.worlds.emplace(id, std::move(item));
+    }
+  }
   return dictionary;
 }
 
@@ -189,6 +201,7 @@ auto resolve_metadata_names(core::AppState& app_state,
       .pose_name = resolve_name(dictionary->poses, params.pose_id, locale_key),
       .light_name = resolve_name(dictionary->lights, params.light_id, locale_key),
       .other_pose_name = resolve_name(dictionary->poses, params.other_pose_id, locale_key),
+      .world_name = resolve_name(dictionary->worlds, params.world_id, locale_key),
   };
 }
 

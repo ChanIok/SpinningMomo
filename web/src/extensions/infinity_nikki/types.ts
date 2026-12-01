@@ -127,6 +127,7 @@ export interface GetInfinityNikkiMetadataNamesParams {
   lightId?: number
   locale?: 'zh-CN' | 'en-US'
   otherPoseId?: number
+  worldId?: number
 }
 
 export interface InfinityNikkiMetadataNames {
@@ -134,6 +135,7 @@ export interface InfinityNikkiMetadataNames {
   poseName?: string
   lightName?: string
   otherPoseName?: string
+  worldName?: string
 }
 
 export interface SetInfinityNikkiUserRecordParams {
