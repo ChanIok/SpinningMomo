@@ -113,6 +113,21 @@ auto window_manager_thread_proc(core::AppState& state, std::stop_token token) ->
   const UINT timer_interval_ms = overlay_state.mode == OverlayMode::VirtualDisplay ? 8u : 16u;
   SetTimer(timer_window, 1, timer_interval_ms, nullptr);
 
+  bool raw_mouse_registered = false;
+  if (overlay_state.mode == OverlayMode::VirtualDisplay) {
+    // 注册被动只读鼠标原始输入，用于在游戏窗口紧贴虚拟屏物理边缘时感知继续向外推的意图。
+    RAWINPUTDEVICE rid{};
+    rid.usUsagePage = 0x01;  // HID_USAGE_PAGE_GENERIC
+    rid.usUsage = 0x02;      // HID_USAGE_GENERIC_MOUSE
+    rid.dwFlags = RIDEV_INPUTSINK;
+    rid.hwndTarget = timer_window;
+    raw_mouse_registered = (RegisterRawInputDevices(&rid, 1, sizeof(rid)) != FALSE);
+    if (!raw_mouse_registered) {
+      Logger().warn("Failed to register raw mouse input for virtual display edge crossing: {}",
+                    GetLastError());
+    }
+  }
+
   // 消息循环
   MSG msg;
   while (!token.stop_requested()) {
@@ -127,6 +142,12 @@ auto window_manager_thread_proc(core::AppState& state, std::stop_token token) ->
           interaction::update_virtual_display_cursor(state);
         } else {
           interaction::update_game_window_position(state);
+        }
+        break;
+
+      case WM_INPUT:
+        if (overlay_state.mode == OverlayMode::VirtualDisplay) {
+          interaction::handle_raw_mouse_input(state, reinterpret_cast<HRAWINPUT>(msg.lParam));
         }
         break;
 
@@ -148,6 +169,14 @@ auto window_manager_thread_proc(core::AppState& state, std::stop_token token) ->
   }
 
   // 清理资源
+  if (raw_mouse_registered) {
+    RAWINPUTDEVICE rid{};
+    rid.usUsagePage = 0x01;
+    rid.usUsage = 0x02;
+    rid.dwFlags = RIDEV_REMOVE;
+    rid.hwndTarget = nullptr;
+    RegisterRawInputDevices(&rid, 1, sizeof(rid));
+  }
   KillTimer(timer_window, 1);
   DestroyWindow(timer_window);
   UnregisterClassW(L"WindowManagerClass", GetModuleHandle(nullptr));

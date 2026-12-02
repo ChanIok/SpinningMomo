@@ -32,7 +32,7 @@ enum class OverlayMode {
 enum class VirtualCursorState {
   Inactive,
   InGameOnVirtual,
-  OnFloatingWindow,
+  OnViewingMonitor,
 };
 
 struct VirtualDisplayState {
@@ -52,6 +52,14 @@ struct VirtualDisplayState {
   bool last_observed_cursor_visible = false;
   HCURSOR last_observed_cursor_handle = nullptr;
   POINT last_observed_cursor_pos{};
+  // 当游戏窗口紧贴虚拟屏边界时，累计被动 WM_INPUT 向外推动量以判断是否跨边离开画面。
+  int edge_push_left = 0;
+  int edge_push_right = 0;
+  int edge_push_top = 0;
+  int edge_push_bottom = 0;
+  // 记录我们主动施加到游戏客户区的 ClipCursor，避免每帧重复调用并确保退出时精确还原。
+  std::optional<RECT> applied_clip_rect;
+  RECT last_real_clip_rect{};
 };
 
 enum class CursorTextureType {

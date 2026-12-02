@@ -155,6 +155,12 @@ auto stop_overlay_runtime(core::AppState& state, bool restore_target_window) -> 
   overlay_state.virtual_display.last_observed_cursor_visible = false;
   overlay_state.virtual_display.last_observed_cursor_handle = nullptr;
   overlay_state.virtual_display.last_observed_cursor_pos = {};
+  overlay_state.virtual_display.edge_push_left = 0;
+  overlay_state.virtual_display.edge_push_right = 0;
+  overlay_state.virtual_display.edge_push_top = 0;
+  overlay_state.virtual_display.edge_push_bottom = 0;
+  overlay_state.virtual_display.applied_clip_rect.reset();
+  overlay_state.virtual_display.last_real_clip_rect = {};
   overlay_state.mode = OverlayMode::MoveWindow;
 
   interaction::cleanup_interaction(state);
@@ -216,6 +222,12 @@ auto start_overlay(core::AppState& state, HWND target_window,
   overlay_state.virtual_display.last_observed_cursor_visible = false;
   overlay_state.virtual_display.last_observed_cursor_handle = nullptr;
   overlay_state.virtual_display.last_observed_cursor_pos = {};
+  overlay_state.virtual_display.edge_push_left = 0;
+  overlay_state.virtual_display.edge_push_right = 0;
+  overlay_state.virtual_display.edge_push_top = 0;
+  overlay_state.virtual_display.edge_push_bottom = 0;
+  overlay_state.virtual_display.applied_clip_rect.reset();
+  overlay_state.virtual_display.last_real_clip_rect = {};
 
   // 检查窗口是否已初始化，如果未初始化则进行初始化
   if (!overlay_state.window.overlay_hwnd) {

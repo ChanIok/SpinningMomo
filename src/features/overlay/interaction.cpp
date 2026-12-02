@@ -23,6 +23,9 @@ namespace {
 
 constexpr int kFloatingWindowExitHysteresisPx = 4;
 constexpr int kCenterLockClipMaxExtentPx = 64;
+constexpr int kEdgePinTolerancePx = 1;
+constexpr int kEdgeExitRawThreshold = 12;
+constexpr int kEdgeExitOffsetPx = 2;
 
 auto is_point_in_rect(const POINT& pt, const RECT& rect, int expand = 0) -> bool {
   return pt.x >= rect.left - expand && pt.x < rect.right + expand && pt.y >= rect.top - expand &&
@@ -115,6 +118,12 @@ auto is_any_mouse_button_down() -> bool {
          ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0);
 }
 
+auto is_system_cursor_showing() -> bool {
+  CURSORINFO ci{};
+  ci.cbSize = sizeof(ci);
+  return GetCursorInfo(&ci) && ((ci.flags & CURSOR_SHOWING) != 0);
+}
+
 auto is_center_locked_camera(const RECT& game_rect) -> bool {
   RECT clip{};
   if (!GetClipCursor(&clip)) {
@@ -154,14 +163,75 @@ auto get_visible_floating_window_rect(const core::AppState& state) -> std::optio
   return fw_rect;
 }
 
-auto move_cursor_to_point_unclipped(const POINT& target_pt) -> void {
-  RECT clip{};
-  // 若当前光标裁剪区不包含目标点（例如游戏失焦瞬间尚未释放视角锁定），
-  // 先主动解除 ClipCursor，避免 SetCursorPos 被夹在虚拟屏内。
-  if (GetClipCursor(&clip) && !is_point_in_rect(target_pt, clip)) {
-    ClipCursor(nullptr);
+auto rects_equal(const RECT& a, const RECT& b) -> bool {
+  return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+
+auto restore_game_clip_cursor(OverlayState& overlay_state, bool force = false) -> void {
+  auto& vd = overlay_state.virtual_display;
+  if (!force && !vd.applied_clip_rect) {
+    return;
   }
+
+  if (!force) {
+    RECT cur_clip{};
+    // 若期间有其他程序改写了 ClipCursor，尊重外部状态不强行覆盖。
+    if (GetClipCursor(&cur_clip) && !rects_equal(cur_clip, vd.last_real_clip_rect)) {
+      vd.applied_clip_rect.reset();
+      vd.last_real_clip_rect = {};
+      return;
+    }
+  }
+
+  ClipCursor(nullptr);
+  vd.applied_clip_rect.reset();
+  vd.last_real_clip_rect = {};
+}
+
+// 仅在游戏客户区变化或外部清除了我们的裁剪区时更新 ClipCursor，
+// 避免每帧重复调用触发多余 WM_MOUSEMOVE（同时绝不覆盖游戏的中心锁视角 ClipCursor）。
+auto apply_game_clip_cursor(OverlayState& overlay_state, const RECT& game_rect) -> void {
+  auto& vd = overlay_state.virtual_display;
+  if (is_center_locked_camera(game_rect)) {
+    vd.applied_clip_rect.reset();
+    vd.last_real_clip_rect = {};
+    return;
+  }
+
+  RECT cur_clip{};
+  if (vd.applied_clip_rect && rects_equal(*vd.applied_clip_rect, game_rect) &&
+      GetClipCursor(&cur_clip) && rects_equal(cur_clip, vd.last_real_clip_rect)) {
+    return;
+  }
+
+  if (ClipCursor(&game_rect)) {
+    vd.applied_clip_rect = game_rect;
+    GetClipCursor(&vd.last_real_clip_rect);
+  }
+}
+
+// 参照 Magpie CursorManager::_ReliableSetCursorPos：
+// 单次 SetCursorPos 跨屏或遇高回报率鼠标在途输入队列时容易被弹回或跨 DPI 落偏；
+// 先用 1x1 ClipCursor 钉住目标点并等待输入队列排空，再切换到最终裁剪区（nullptr 表示解除裁剪）。
+auto reliable_set_cursor_pos(OverlayState& overlay_state, const POINT& target_pt,
+                             const RECT* final_clip) -> void {
+  RECT pin_rect{target_pt.x, target_pt.y, target_pt.x + 1, target_pt.y + 1};
+  ClipCursor(&pin_rect);
   SetCursorPos(target_pt.x, target_pt.y);
+  Sleep(8);
+
+  auto& vd = overlay_state.virtual_display;
+  if (final_clip) {
+    if (ClipCursor(final_clip)) {
+      vd.applied_clip_rect = *final_clip;
+      GetClipCursor(&vd.last_real_clip_rect);
+      return;
+    }
+  }
+
+  ClipCursor(nullptr);
+  vd.applied_clip_rect.reset();
+  vd.last_real_clip_rect = {};
 }
 
 auto restore_virtual_cursor_speed(OverlayState& overlay_state) -> void {
@@ -269,12 +339,80 @@ auto adjust_virtual_cursor_speed(OverlayState& overlay_state, const RECT& game_r
   }
 }
 
+auto reset_edge_push(VirtualDisplayState& vd) -> void {
+  vd.edge_push_left = 0;
+  vd.edge_push_right = 0;
+  vd.edge_push_top = 0;
+  vd.edge_push_bottom = 0;
+}
+
+auto is_point_on_physical_monitor(const OverlayState& overlay_state, const POINT& pt) -> bool {
+  if (!MonitorFromPoint(pt, MONITOR_DEFAULTTONULL)) {
+    return false;
+  }
+  return !is_point_in_rect(pt, overlay_state.virtual_display.monitor_info.monitor_rect);
+}
+
+auto try_compute_edge_exit_point(const OverlayState& overlay_state, const POINT& raw_cur_pos,
+                                 const RECT& game_rect, const RECT& content_rect,
+                                 const POINT& mapped_p, bool on_virtual_monitor)
+    -> std::optional<POINT> {
+  const auto& vd = overlay_state.virtual_display;
+  const bool pushed_left = (on_virtual_monitor && raw_cur_pos.x < game_rect.left) ||
+                           (raw_cur_pos.x <= game_rect.left + kEdgePinTolerancePx &&
+                            vd.edge_push_left >= kEdgeExitRawThreshold);
+  const bool pushed_right = (on_virtual_monitor && raw_cur_pos.x >= game_rect.right) ||
+                            (raw_cur_pos.x >= game_rect.right - 1 - kEdgePinTolerancePx &&
+                             vd.edge_push_right >= kEdgeExitRawThreshold);
+  const bool pushed_top = (on_virtual_monitor && raw_cur_pos.y < game_rect.top) ||
+                          (raw_cur_pos.y <= game_rect.top + kEdgePinTolerancePx &&
+                           vd.edge_push_top >= kEdgeExitRawThreshold);
+  const bool pushed_bottom = (on_virtual_monitor && raw_cur_pos.y >= game_rect.bottom) ||
+                             (raw_cur_pos.y >= game_rect.bottom - 1 - kEdgePinTolerancePx &&
+                              vd.edge_push_bottom >= kEdgeExitRawThreshold);
+
+  if (!pushed_left && !pushed_right && !pushed_top && !pushed_bottom) {
+    return std::nullopt;
+  }
+
+  POINT candidate = mapped_p;
+  if (pushed_left) {
+    candidate.x = content_rect.left - kEdgeExitOffsetPx;
+  } else if (pushed_right) {
+    candidate.x = content_rect.right + kEdgeExitOffsetPx - 1;
+  }
+  if (pushed_top) {
+    candidate.y = content_rect.top - kEdgeExitOffsetPx;
+  } else if (pushed_bottom) {
+    candidate.y = content_rect.bottom + kEdgeExitOffsetPx - 1;
+  }
+
+  if (is_point_on_physical_monitor(overlay_state, candidate)) {
+    return candidate;
+  }
+
+  // 对角贴边时（例如顶边无屏但侧边有物理留白），回退检查单轴外侧避免卡角。
+  if ((pushed_left || pushed_right) && (pushed_top || pushed_bottom)) {
+    POINT horiz{candidate.x, mapped_p.y};
+    if (is_point_on_physical_monitor(overlay_state, horiz)) {
+      return horiz;
+    }
+    POINT vert{mapped_p.x, candidate.y};
+    if (is_point_on_physical_monitor(overlay_state, vert)) {
+      return vert;
+    }
+  }
+
+  return std::nullopt;
+}
+
 auto set_virtual_cursor_state(core::AppState& state, VirtualCursorState new_state) -> void {
   auto& vd = state.overlay->virtual_display;
   const bool was_in_game = (vd.cursor_state == VirtualCursorState::InGameOnVirtual);
   const bool now_in_game = (new_state == VirtualCursorState::InGameOnVirtual);
   vd.cursor_state = new_state;
   vd.draw_cursor.store(now_in_game, std::memory_order_release);
+  reset_edge_push(vd);
 
   if (was_in_game && !now_in_game) {
     vd.last_observed_cursor_visible = false;
@@ -366,6 +504,7 @@ auto update_focus_state(core::AppState& state, HWND hwnd) -> void {
 
       if (is_point_in_rect(cur_pos, *game_rect)) {
         adjust_virtual_cursor_speed(overlay_state, *game_rect, *content_rect);
+        apply_game_clip_cursor(overlay_state, *game_rect);
         set_virtual_cursor_state(state, VirtualCursorState::InGameOnVirtual);
         sync_virtual_cursor_redraw(state);
         return;
@@ -375,7 +514,8 @@ auto update_focus_state(core::AppState& state, HWND hwnd) -> void {
       if (auto fw_rect = get_visible_floating_window_rect(state);
           fw_rect && is_point_in_rect(cur_pos, *fw_rect)) {
         restore_virtual_cursor_speed(overlay_state);
-        set_virtual_cursor_state(state, VirtualCursorState::OnFloatingWindow);
+        restore_game_clip_cursor(overlay_state);
+        set_virtual_cursor_state(state, VirtualCursorState::OnViewingMonitor);
         return;
       }
 
@@ -389,7 +529,7 @@ auto update_focus_state(core::AppState& state, HWND hwnd) -> void {
       overlay_state.virtual_display.last_relative_x = rel_x;
       overlay_state.virtual_display.last_relative_y = rel_y;
       adjust_virtual_cursor_speed(overlay_state, *game_rect, *content_rect);
-      SetCursorPos(target_pt.x, target_pt.y);
+      reliable_set_cursor_pos(overlay_state, target_pt, &(*game_rect));
       set_virtual_cursor_state(state, VirtualCursorState::InGameOnVirtual);
       sync_virtual_cursor_redraw(state);
     } else {
@@ -397,6 +537,7 @@ auto update_focus_state(core::AppState& state, HWND hwnd) -> void {
         return_cursor_to_viewing_monitor(state);
       } else {
         restore_virtual_cursor_speed(overlay_state);
+        restore_game_clip_cursor(overlay_state);
       }
       set_virtual_cursor_state(state, VirtualCursorState::Inactive);
     }
@@ -592,11 +733,13 @@ auto return_cursor_to_viewing_monitor(core::AppState& state) -> void {
 
   auto content_rect = get_overlay_content_rect(overlay_state);
   if (!content_rect) {
+    restore_game_clip_cursor(overlay_state, true);
     return;
   }
 
   POINT cur_pos{};
   if (!GetCursorPos(&cur_pos)) {
+    restore_game_clip_cursor(overlay_state, true);
     return;
   }
 
@@ -606,7 +749,7 @@ auto return_cursor_to_viewing_monitor(core::AppState& state) -> void {
     overlay_state.virtual_display.last_relative_x = rel_x;
     overlay_state.virtual_display.last_relative_y = rel_y;
     const POINT mapped = relative_to_point(rel_x, rel_y, *content_rect);
-    move_cursor_to_point_unclipped(mapped);
+    reliable_set_cursor_pos(overlay_state, mapped, nullptr);
     return;
   }
 
@@ -615,8 +758,11 @@ auto return_cursor_to_viewing_monitor(core::AppState& state) -> void {
     const POINT mapped =
         relative_to_point(overlay_state.virtual_display.last_relative_x,
                           overlay_state.virtual_display.last_relative_y, *content_rect);
-    move_cursor_to_point_unclipped(mapped);
+    reliable_set_cursor_pos(overlay_state, mapped, nullptr);
+    return;
   }
+
+  restore_game_clip_cursor(overlay_state);
 }
 
 auto update_virtual_display_cursor(core::AppState& state) -> void {
@@ -639,6 +785,7 @@ auto update_virtual_display_cursor(core::AppState& state) -> void {
       return_cursor_to_viewing_monitor(state);
     } else {
       restore_virtual_cursor_speed(overlay_state);
+      restore_game_clip_cursor(overlay_state);
     }
     set_virtual_cursor_state(state, VirtualCursorState::Inactive);
     overlay_state.interaction.is_game_focused = false;
@@ -658,37 +805,71 @@ auto update_virtual_display_cursor(core::AppState& state) -> void {
   }
 
   if (vd.cursor_state == VirtualCursorState::InGameOnVirtual) {
-    // 窗口尺寸或缩放比变化时自动重新校准虚拟屏指针速度（尺寸不变时仅做内存比较，无系统调用）。
+    // 窗口尺寸或缩放比变化时自动重新校准虚拟屏指针速度与 ClipCursor（无变化时零系统调用）。
     adjust_virtual_cursor_speed(overlay_state, *game_rect, *content_rect);
 
-    // 防滑出虚拟屏：把擦出虚拟屏边界的光标软限制回游戏客户区，避免占用全局 ClipCursor。
-    if (!is_point_in_rect(cur_pos, *game_rect)) {
-      cur_pos.x = std::clamp(cur_pos.x, game_rect->left, game_rect->right - 1);
-      cur_pos.y = std::clamp(cur_pos.y, game_rect->top, game_rect->bottom - 1);
-      SetCursorPos(cur_pos.x, cur_pos.y);
+    const POINT raw_cur_pos = cur_pos;
+    const bool inside_game = is_point_in_rect(raw_cur_pos, *game_rect);
+    const bool on_virtual_monitor = is_point_in_rect(raw_cur_pos, vd.monitor_info.monitor_rect);
+
+    // 若外部异常将光标带离虚拟屏（非正常跨边），不要误把另一屏坐标当作越过某条边界。
+    if (!inside_game && !on_virtual_monitor) {
+      restore_virtual_cursor_speed(overlay_state);
+      restore_game_clip_cursor(overlay_state);
+      set_virtual_cursor_state(state, VirtualCursorState::OnViewingMonitor);
+      return;
     }
 
-    auto [rel_x, rel_y] = point_to_relative(cur_pos, *game_rect);
-    vd.last_relative_x = rel_x;
-    vd.last_relative_y = rel_y;
+    // 仅当光标真正在游戏客户区内时更新相对坐标，避免跨出边界时被非同屏坐标污染另一轴。
+    if (inside_game) {
+      auto [rel_x, rel_y] = point_to_relative(raw_cur_pos, *game_rect);
+      vd.last_relative_x = rel_x;
+      vd.last_relative_y = rel_y;
+    }
 
-    if (!is_any_mouse_button_down() && !is_center_locked_camera(*game_rect)) {
-      const POINT mapped_p = relative_to_point(rel_x, rel_y, *content_rect);
+    // 游戏隐藏光标（3D 视角锁定/自由漫游）或按住鼠标键期间禁止跨边/浮窗交接，天然防误触。
+    const bool can_handoff = !is_any_mouse_button_down() && is_system_cursor_showing() &&
+                             !is_center_locked_camera(*game_rect);
+    if (can_handoff) {
+      const POINT mapped_p =
+          relative_to_point(vd.last_relative_x, vd.last_relative_y, *content_rect);
+
+      // 优先检查是否跨过游戏画面边界进入物理屏留白/相邻物理屏（如竖屏右侧去操作悬浮窗）。
+      if (auto exit_pt = try_compute_edge_exit_point(overlay_state, raw_cur_pos, *game_rect,
+                                                     *content_rect, mapped_p, on_virtual_monitor)) {
+        restore_virtual_cursor_speed(overlay_state);
+        reliable_set_cursor_pos(overlay_state, *exit_pt, nullptr);
+        set_virtual_cursor_state(state, VirtualCursorState::OnViewingMonitor);
+        return;
+      }
+
+      // 若已达阈值但外侧无物理屏，清空累计推动量避免在贴边移动时每个 WM_INPUT 包都重复触发检测。
+      if (vd.edge_push_left >= kEdgeExitRawThreshold ||
+          vd.edge_push_right >= kEdgeExitRawThreshold ||
+          vd.edge_push_top >= kEdgeExitRawThreshold ||
+          vd.edge_push_bottom >= kEdgeExitRawThreshold) {
+        reset_edge_push(vd);
+      }
+
+      // 浮窗叠在游戏画面内部时，滑入浮窗区域直接无感交接。
       if (auto fw_rect = get_visible_floating_window_rect(state);
           fw_rect && is_point_in_rect(mapped_p, *fw_rect)) {
         restore_virtual_cursor_speed(overlay_state);
-        move_cursor_to_point_unclipped(mapped_p);
-        set_virtual_cursor_state(state, VirtualCursorState::OnFloatingWindow);
+        reliable_set_cursor_pos(overlay_state, mapped_p, nullptr);
+        set_virtual_cursor_state(state, VirtualCursorState::OnViewingMonitor);
         return;
       }
+    } else {
+      reset_edge_push(vd);
     }
 
+    apply_game_clip_cursor(overlay_state, *game_rect);
     sync_virtual_cursor_redraw(state);
     return;
   }
 
-  if (vd.cursor_state == VirtualCursorState::OnFloatingWindow) {
-    // 拖拽浮窗或打开右键菜单期间绝不打断。
+  if (vd.cursor_state == VirtualCursorState::OnViewingMonitor) {
+    // 拖拽浮窗、点击其他控件或打开右键菜单期间绝不打断。
     if (is_any_mouse_button_down() || is_menu_mode_active()) {
       return;
     }
@@ -696,16 +877,85 @@ auto update_virtual_display_cursor(core::AppState& state) -> void {
     auto fw_rect = get_visible_floating_window_rect(state);
     const bool still_on_floating =
         fw_rect && is_point_in_rect(cur_pos, *fw_rect, kFloatingWindowExitHysteresisPx);
-    if (!still_on_floating && is_point_in_rect(cur_pos, *content_rect)) {
+    const HWND overlay_hwnd = overlay_state.window.overlay_hwnd;
+    const bool overlay_unoccluded = overlay_hwnd && (WindowFromPoint(cur_pos) == overlay_hwnd);
+    if (!still_on_floating && is_point_in_rect(cur_pos, *content_rect) && overlay_unoccluded) {
       auto [rel_x, rel_y] = point_to_relative(cur_pos, *content_rect);
       vd.last_relative_x = rel_x;
       vd.last_relative_y = rel_y;
       const POINT mapped_v = relative_to_point(rel_x, rel_y, *game_rect);
       adjust_virtual_cursor_speed(overlay_state, *game_rect, *content_rect);
-      SetCursorPos(mapped_v.x, mapped_v.y);
+      reliable_set_cursor_pos(overlay_state, mapped_v, &(*game_rect));
       set_virtual_cursor_state(state, VirtualCursorState::InGameOnVirtual);
       sync_virtual_cursor_redraw(state);
     }
+  }
+}
+
+auto handle_raw_mouse_input(core::AppState& state, HRAWINPUT raw_input) -> void {
+  auto& overlay_state = *state.overlay;
+  if (!raw_input || !overlay_state.running.load(std::memory_order_acquire) ||
+      overlay_state.mode != OverlayMode::VirtualDisplay ||
+      overlay_state.is_transforming.load(std::memory_order_acquire) ||
+      overlay_state.virtual_display.cursor_state != VirtualCursorState::InGameOnVirtual) {
+    return;
+  }
+
+  RAWINPUT raw{};
+  UINT size = sizeof(raw);
+  if (GetRawInputData(raw_input, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) ==
+      static_cast<UINT>(-1)) {
+    return;
+  }
+  if (raw.header.dwType != RIM_TYPEMOUSE || (raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) != 0) {
+    return;
+  }
+
+  const LONG dx = raw.data.mouse.lLastX;
+  const LONG dy = raw.data.mouse.lLastY;
+  if (dx == 0 && dy == 0) {
+    return;
+  }
+
+  auto& vd = overlay_state.virtual_display;
+  if (is_any_mouse_button_down() || !is_system_cursor_showing()) {
+    reset_edge_push(vd);
+    return;
+  }
+
+  auto game_rect = get_target_client_rect_screen(overlay_state.window.target_window);
+  POINT cur_pos{};
+  if (!game_rect || !GetCursorPos(&cur_pos)) {
+    return;
+  }
+
+  if (cur_pos.x <= game_rect->left + kEdgePinTolerancePx) {
+    vd.edge_push_left = (dx < 0) ? (vd.edge_push_left + static_cast<int>(-dx)) : 0;
+  } else {
+    vd.edge_push_left = 0;
+  }
+
+  if (cur_pos.x >= game_rect->right - 1 - kEdgePinTolerancePx) {
+    vd.edge_push_right = (dx > 0) ? (vd.edge_push_right + static_cast<int>(dx)) : 0;
+  } else {
+    vd.edge_push_right = 0;
+  }
+
+  if (cur_pos.y <= game_rect->top + kEdgePinTolerancePx) {
+    vd.edge_push_top = (dy < 0) ? (vd.edge_push_top + static_cast<int>(-dy)) : 0;
+  } else {
+    vd.edge_push_top = 0;
+  }
+
+  if (cur_pos.y >= game_rect->bottom - 1 - kEdgePinTolerancePx) {
+    vd.edge_push_bottom = (dy > 0) ? (vd.edge_push_bottom + static_cast<int>(dy)) : 0;
+  } else {
+    vd.edge_push_bottom = 0;
+  }
+
+  if (vd.edge_push_left >= kEdgeExitRawThreshold || vd.edge_push_right >= kEdgeExitRawThreshold ||
+      vd.edge_push_top >= kEdgeExitRawThreshold || vd.edge_push_bottom >= kEdgeExitRawThreshold) {
+    update_virtual_display_cursor(state);
   }
 }
 
@@ -724,15 +974,14 @@ auto handle_floating_window_shown(core::AppState& state) -> void {
     return;
   }
 
-  // 若浮窗位于游戏画面内容区外（如竖屏侧边留白），映射光标无法自然滑过去，
-  // 呼出时直接把真光标交接到浮窗中心。
+  // 若浮窗位于游戏画面内容区外（如竖屏侧边留白），呼出时直接把真光标交接到浮窗中心。
   RECT intersection{};
   if (!IntersectRect(&intersection, &(*fw_rect), &(*content_rect))) {
     const LONG center_x = (fw_rect->left + fw_rect->right) / 2;
     const LONG center_y = (fw_rect->top + fw_rect->bottom) / 2;
     restore_virtual_cursor_speed(overlay_state);
-    move_cursor_to_point_unclipped(POINT{center_x, center_y});
-    set_virtual_cursor_state(state, VirtualCursorState::OnFloatingWindow);
+    reliable_set_cursor_pos(overlay_state, POINT{center_x, center_y}, nullptr);
+    set_virtual_cursor_state(state, VirtualCursorState::OnViewingMonitor);
   }
 }
 
@@ -759,6 +1008,7 @@ auto refresh_focus_state(core::AppState& state) -> void {
 auto cleanup_interaction(core::AppState& state) -> void {
   uninstall_hooks(state);
   restore_virtual_cursor_speed(*state.overlay);
+  restore_game_clip_cursor(*state.overlay);
   state.overlay->interaction.last_game_window_pos.reset();
   if (state.overlay->interaction.taskbar_redraw_suppressed) {
     restore_taskbar_redraw(state);  // 确保任务栏重绘被恢复
@@ -801,13 +1051,12 @@ auto handle_overlay_message(core::AppState& state, HWND hwnd, UINT message, WPAR
       if (overlay_state.mode == OverlayMode::VirtualDisplay &&
           !overlay_state.is_transforming.load(std::memory_order_acquire)) {
         HWND target = overlay_state.window.target_window;
-        auto game_rect = get_target_client_rect_screen(target);
         auto content_rect = get_overlay_content_rect(overlay_state);
         POINT cur_pos{};
-        if (game_rect && content_rect && GetCursorPos(&cur_pos)) {
-          auto [rel_x, rel_y] = point_to_relative(cur_pos, *content_rect);
-          const POINT mapped_v = relative_to_point(rel_x, rel_y, *game_rect);
-          SetCursorPos(mapped_v.x, mapped_v.y);
+        if (target && IsWindow(target) && content_rect && GetCursorPos(&cur_pos) &&
+            is_point_in_rect(cur_pos, *content_rect)) {
+          // 仅激活游戏窗口，由 window_manager_thread 的 update_focus_state 基于当前点击位置
+          // 统一执行 reliable_set_cursor_pos，避免跨线程重复移光标与输入队列弹回。
           SetForegroundWindow(target);
         }
         return {true, 0};
