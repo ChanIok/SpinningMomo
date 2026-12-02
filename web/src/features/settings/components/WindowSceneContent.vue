@@ -8,7 +8,14 @@ import WindowTitleInput from '@/components/WindowTitleInput.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
-import { Item, ItemContent, ItemTitle, ItemDescription, ItemActions } from '@/components/ui/item'
+import {
+  Item,
+  ItemContent,
+  ItemTitle,
+  ItemDescription,
+  ItemActions,
+  ItemGroup,
+} from '@/components/ui/item'
 import {
   Select,
   SelectContent,
@@ -274,190 +281,318 @@ const handleResetSettings = async () => {
 
   <div v-else class="w-full">
     <div class="space-y-8">
+      <!-- 目标与显示 -->
       <div class="space-y-4">
         <div>
           <h3 class="text-lg font-semibold text-foreground">
-            {{ t('settings.function.windowControl.title') }}
+            {{ t('settings.windowScene.sections.target.title') }}
           </h3>
           <p class="mt-1 text-sm text-muted-foreground">
-            {{ t('settings.function.windowControl.description') }}
+            {{ t('settings.windowScene.sections.target.description') }}
           </p>
         </div>
 
-        <Item variant="surface" size="sm">
-          <ItemContent>
-            <ItemTitle>
-              {{ t('settings.function.windowControl.windowTitle.label') }}
-            </ItemTitle>
-            <ItemDescription>
-              {{ t('settings.function.windowControl.windowTitle.description') }}
-            </ItemDescription>
-          </ItemContent>
-          <ItemActions>
-            <WindowTitleInput
-              v-model="inputTitle"
-              @focus="isEditingTitle = true"
-              @keydown.enter="handleTitleChange"
-              @blur="
-                () => {
-                  isEditingTitle = false
-                  handleTitleChange()
-                }
-              "
-              @select="handleTitlePicked"
-              :placeholder="t('settings.function.windowControl.windowTitle.placeholder')"
-              class="w-48"
-            />
-          </ItemActions>
-        </Item>
-
-        <Item variant="surface" size="sm">
-          <ItemContent>
-            <ItemTitle>{{ t('settings.function.windowControl.monitor.label') }}</ItemTitle>
-            <ItemDescription>
-              {{ t('settings.function.windowControl.monitor.description') }}
-            </ItemDescription>
-            <p v-if="monitorsError" class="text-sm text-destructive" role="alert">
-              {{ t('settings.function.windowControl.monitor.loadFailed') }}
-            </p>
-          </ItemContent>
-          <ItemActions>
-            <Select
-              :model-value="selectedMonitor"
-              @update:model-value="(value) => handleMonitorChange(String(value))"
-              @update:open="
-                (open) => {
-                  if (open) void loadMonitors()
-                }
-              "
-            >
-              <SelectTrigger
+        <ItemGroup>
+          <Item variant="surface" size="sm">
+            <ItemContent>
+              <ItemTitle>
+                {{ t('settings.function.windowControl.windowTitle.label') }}
+              </ItemTitle>
+              <ItemDescription>
+                {{ t('settings.function.windowControl.windowTitle.description') }}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <WindowTitleInput
+                v-model="inputTitle"
+                @focus="isEditingTitle = true"
+                @keydown.enter="handleTitleChange"
+                @blur="
+                  () => {
+                    isEditingTitle = false
+                    handleTitleChange()
+                  }
+                "
+                @select="handleTitlePicked"
+                :placeholder="t('settings.function.windowControl.windowTitle.placeholder')"
                 class="w-64"
-                :aria-label="t('settings.function.windowControl.monitor.label')"
+              />
+            </ItemActions>
+          </Item>
+
+          <Item variant="surface" size="sm">
+            <ItemContent>
+              <ItemTitle>{{ t('settings.function.windowControl.monitor.label') }}</ItemTitle>
+              <ItemDescription>
+                {{ t('settings.function.windowControl.monitor.description') }}
+              </ItemDescription>
+              <p v-if="monitorsError" class="text-sm text-destructive" role="alert">
+                {{ t('settings.function.windowControl.monitor.loadFailed') }}
+              </p>
+            </ItemContent>
+            <ItemActions>
+              <Select
+                :model-value="selectedMonitor"
+                @update:model-value="(value) => handleMonitorChange(String(value))"
+                @update:open="
+                  (open) => {
+                    if (open) void loadMonitors()
+                  }
+                "
               >
-                <SelectValue>{{ selectedMonitorLabel }}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem :value="FOLLOW_FLOATING_WINDOW">
-                  {{ t('settings.function.windowControl.monitor.floating') }}
-                </SelectItem>
-                <SelectItem v-if="selectedMonitorMissing" :value="selectedMonitor" disabled>
-                  {{ t('settings.function.windowControl.monitor.disconnected') }}
-                </SelectItem>
-                <SelectItem
-                  v-for="(monitor, index) in monitors"
-                  :key="monitor.devicePath"
-                  :value="monitor.devicePath"
+                <SelectTrigger
+                  class="w-64"
+                  :aria-label="t('settings.function.windowControl.monitor.label')"
                 >
-                  {{ monitorLabel(monitor, index) }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </ItemActions>
-        </Item>
+                  <SelectValue>{{ selectedMonitorLabel }}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem :value="FOLLOW_FLOATING_WINDOW">
+                    {{ t('settings.function.windowControl.monitor.floating') }}
+                  </SelectItem>
+                  <SelectItem v-if="selectedMonitorMissing" :value="selectedMonitor" disabled>
+                    {{ t('settings.function.windowControl.monitor.disconnected') }}
+                  </SelectItem>
+                  <SelectItem
+                    v-for="(monitor, index) in monitors"
+                    :key="monitor.devicePath"
+                    :value="monitor.devicePath"
+                  >
+                    {{ monitorLabel(monitor, index) }}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </ItemActions>
+          </Item>
+        </ItemGroup>
+      </div>
 
-        <Item variant="surface" size="sm">
-          <ItemContent>
-            <ItemTitle>
-              {{ t('settings.function.windowControl.virtualDisplayOverlay.label') }}
-            </ItemTitle>
-            <ItemDescription>
-              {{ t('settings.function.windowControl.virtualDisplayOverlay.description') }}
-            </ItemDescription>
-          </ItemContent>
-          <ItemActions>
-            <Switch
-              :model-value="appSettings.window.useVirtualDisplayOverlay"
-              @update:model-value="(value) => handleVirtualDisplayOverlayToggle(Boolean(value))"
-            />
-          </ItemActions>
-        </Item>
+      <!-- 尺寸与重置 -->
+      <div class="space-y-4">
+        <div>
+          <h3 class="text-lg font-semibold text-foreground">
+            {{ t('settings.windowScene.sections.sizing.title') }}
+          </h3>
+          <p class="mt-1 text-sm text-muted-foreground">
+            {{ t('settings.windowScene.sections.sizing.description') }}
+          </p>
+        </div>
 
-        <Item v-if="appSettings.window.useVirtualDisplayOverlay" variant="surface" size="sm">
-          <ItemContent>
-            <ItemTitle>
-              {{ t('settings.function.windowControl.virtualDisplay.label') }}
-            </ItemTitle>
-            <ItemDescription>
-              {{ t('settings.function.windowControl.virtualDisplay.description') }}
-            </ItemDescription>
-            <p
-              v-if="selectedVirtualDisplaySameAsTarget"
-              class="text-sm text-destructive"
-              role="alert"
-            >
-              {{ t('settings.function.windowControl.virtualDisplay.sameAsTarget') }}
-            </p>
-          </ItemContent>
-          <ItemActions>
-            <Select
-              :model-value="selectedVirtualDisplay"
-              @update:model-value="(value) => handleVirtualDisplayChange(String(value))"
-              @update:open="
-                (open) => {
-                  if (open) void loadMonitors()
-                }
-              "
-            >
-              <SelectTrigger
-                class="w-64"
-                :aria-label="t('settings.function.windowControl.virtualDisplay.label')"
+        <ItemGroup>
+          <Item variant="surface" size="sm">
+            <ItemContent>
+              <ItemTitle>
+                {{ t('settings.function.windowControl.useResolutionShortEdge.label') }}
+              </ItemTitle>
+              <ItemDescription>
+                {{ t('settings.function.windowControl.useResolutionShortEdge.description') }}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <Switch
+                :model-value="appSettings.window.useResolutionShortEdge"
+                @update:model-value="(value) => updateWindowUseResolutionShortEdge(Boolean(value))"
+              />
+            </ItemActions>
+          </Item>
+
+          <Item variant="surface" size="sm">
+            <ItemContent>
+              <ItemTitle>
+                {{ t('settings.function.windowControl.alignWindowSizeTo8.label') }}
+              </ItemTitle>
+              <ItemDescription>
+                {{ t('settings.function.windowControl.alignWindowSizeTo8.description') }}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <Switch
+                :model-value="appSettings.window.alignWindowSizeTo8"
+                @update:model-value="(value) => updateWindowAlignSizeTo8(Boolean(value))"
+              />
+            </ItemActions>
+          </Item>
+
+          <Item variant="surface" size="sm">
+            <ItemContent>
+              <ItemTitle>
+                {{ t('settings.function.windowControl.resetResolution.mode.label') }}
+              </ItemTitle>
+              <ItemDescription>
+                {{ t('settings.function.windowControl.resetResolution.mode.description') }}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <Select
+                :model-value="resetResolutionMode"
+                @update:model-value="(value) => handleResetResolutionModeChange(String(value))"
               >
-                <SelectValue>{{ selectedVirtualDisplayLabel }}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem
-                  v-if="selectedVirtualDisplayMissing"
-                  :value="selectedVirtualDisplay"
-                  disabled
-                >
-                  {{ t('settings.function.windowControl.monitor.disconnected') }}
-                </SelectItem>
-                <SelectItem
-                  v-for="(monitor, index) in monitors"
-                  :key="monitor.devicePath"
-                  :value="monitor.devicePath"
-                >
-                  {{ monitorLabel(monitor, index) }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </ItemActions>
-        </Item>
+                <SelectTrigger class="w-36">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="screen">
+                    {{ t('settings.function.windowControl.resetResolution.mode.screen') }}
+                  </SelectItem>
+                  <SelectItem value="custom">
+                    {{ t('settings.function.windowControl.resetResolution.mode.custom') }}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </ItemActions>
+          </Item>
 
-        <Item variant="surface" size="sm">
-          <ItemContent>
-            <ItemTitle>
-              {{ t('settings.function.windowControl.alignWindowSizeTo8.label') }}
-            </ItemTitle>
-            <ItemDescription>
-              {{ t('settings.function.windowControl.alignWindowSizeTo8.description') }}
-            </ItemDescription>
-          </ItemContent>
-          <ItemActions>
-            <Switch
-              :model-value="appSettings.window.alignWindowSizeTo8"
-              @update:model-value="(value) => updateWindowAlignSizeTo8(Boolean(value))"
-            />
-          </ItemActions>
-        </Item>
+          <Item v-if="resetResolutionMode === 'custom'" variant="surface" size="sm">
+            <ItemContent>
+              <ItemTitle>
+                {{ t('settings.function.windowControl.resetResolution.size.label') }}
+              </ItemTitle>
+              <ItemDescription>
+                {{ t('settings.function.windowControl.resetResolution.size.description') }}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <div class="flex items-center gap-2">
+                <Input
+                  v-model.number="inputResetWidth"
+                  type="number"
+                  :min="1"
+                  :placeholder="t('settings.function.windowControl.resetResolution.width.label')"
+                  :aria-label="t('settings.function.windowControl.resetResolution.width.label')"
+                  class="w-24"
+                  @blur="handleResetResolutionChange"
+                  @keydown.enter="handleResetResolutionChange"
+                />
+                <span class="text-sm text-muted-foreground">×</span>
+                <Input
+                  v-model.number="inputResetHeight"
+                  type="number"
+                  :min="1"
+                  :placeholder="t('settings.function.windowControl.resetResolution.height.label')"
+                  :aria-label="t('settings.function.windowControl.resetResolution.height.label')"
+                  class="w-24"
+                  @blur="handleResetResolutionChange"
+                  @keydown.enter="handleResetResolutionChange"
+                />
+                <span class="text-sm text-muted-foreground">px</span>
+              </div>
+            </ItemActions>
+          </Item>
+        </ItemGroup>
+      </div>
 
-        <Item variant="surface" size="sm">
-          <ItemContent>
-            <ItemTitle>
-              {{ t('settings.function.windowControl.useResolutionShortEdge.label') }}
-            </ItemTitle>
-            <ItemDescription>
-              {{ t('settings.function.windowControl.useResolutionShortEdge.description') }}
-            </ItemDescription>
-          </ItemContent>
-          <ItemActions>
-            <Switch
-              :model-value="appSettings.window.useResolutionShortEdge"
-              @update:model-value="(value) => updateWindowUseResolutionShortEdge(Boolean(value))"
-            />
-          </ItemActions>
-        </Item>
+      <!-- 超屏与叠加层 -->
+      <div class="space-y-4">
+        <div>
+          <h3 class="text-lg font-semibold text-foreground">
+            {{ t('settings.windowScene.sections.oversized.title') }}
+          </h3>
+          <p class="mt-1 text-sm text-muted-foreground">
+            {{ t('settings.windowScene.sections.oversized.description') }}
+          </p>
+        </div>
+
+        <ItemGroup>
+          <Item variant="surface" size="sm">
+            <ItemContent>
+              <ItemTitle>
+                {{ t('settings.function.windowControl.virtualDisplayOverlay.label') }}
+              </ItemTitle>
+              <ItemDescription>
+                {{ t('settings.function.windowControl.virtualDisplayOverlay.description') }}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <Switch
+                :model-value="appSettings.window.useVirtualDisplayOverlay"
+                @update:model-value="(value) => handleVirtualDisplayOverlayToggle(Boolean(value))"
+              />
+            </ItemActions>
+          </Item>
+
+          <Item v-if="appSettings.window.useVirtualDisplayOverlay" variant="surface" size="sm">
+            <ItemContent>
+              <ItemTitle>
+                {{ t('settings.function.windowControl.virtualDisplay.label') }}
+              </ItemTitle>
+              <ItemDescription>
+                {{ t('settings.function.windowControl.virtualDisplay.description') }}
+              </ItemDescription>
+              <p
+                v-if="selectedVirtualDisplaySameAsTarget"
+                class="text-sm text-destructive"
+                role="alert"
+              >
+                {{ t('settings.function.windowControl.virtualDisplay.sameAsTarget') }}
+              </p>
+            </ItemContent>
+            <ItemActions>
+              <Select
+                :model-value="selectedVirtualDisplay"
+                @update:model-value="(value) => handleVirtualDisplayChange(String(value))"
+                @update:open="
+                  (open) => {
+                    if (open) void loadMonitors()
+                  }
+                "
+              >
+                <SelectTrigger
+                  class="w-64"
+                  :aria-label="t('settings.function.windowControl.virtualDisplay.label')"
+                >
+                  <SelectValue>{{ selectedVirtualDisplayLabel }}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem
+                    v-if="selectedVirtualDisplayMissing"
+                    :value="selectedVirtualDisplay"
+                    disabled
+                  >
+                    {{ t('settings.function.windowControl.monitor.disconnected') }}
+                  </SelectItem>
+                  <SelectItem
+                    v-for="(monitor, index) in monitors"
+                    :key="monitor.devicePath"
+                    :value="monitor.devicePath"
+                  >
+                    {{ monitorLabel(monitor, index) }}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </ItemActions>
+          </Item>
+
+          <Item variant="surface" size="sm">
+            <ItemContent>
+              <ItemTitle>
+                {{ t('settings.function.windowControl.layeredCaptureWorkaround.label') }}
+              </ItemTitle>
+              <ItemDescription>
+                {{ t('settings.function.windowControl.layeredCaptureWorkaround.description') }}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <Switch
+                :model-value="appSettings.window.enableLayeredCaptureWorkaround"
+                @update:model-value="
+                  (value) => updateWindowLayeredCaptureWorkaround(Boolean(value))
+                "
+              />
+            </ItemActions>
+          </Item>
+        </ItemGroup>
+      </div>
+
+      <!-- 交互辅助 -->
+      <div class="space-y-4">
+        <div>
+          <h3 class="text-lg font-semibold text-foreground">
+            {{ t('settings.windowScene.sections.interaction.title') }}
+          </h3>
+          <p class="mt-1 text-sm text-muted-foreground">
+            {{ t('settings.windowScene.sections.interaction.description') }}
+          </p>
+        </div>
 
         <Item variant="surface" size="sm">
           <ItemContent>
@@ -473,96 +608,6 @@ const handleResetSettings = async () => {
               :model-value="appSettings.window.centerLockCursor"
               @update:model-value="(value) => updateWindowCenterLockCursor(Boolean(value))"
             />
-          </ItemActions>
-        </Item>
-
-        <Item variant="surface" size="sm">
-          <ItemContent>
-            <ItemTitle>
-              {{ t('settings.function.windowControl.layeredCaptureWorkaround.label') }}
-            </ItemTitle>
-            <ItemDescription>
-              {{ t('settings.function.windowControl.layeredCaptureWorkaround.description') }}
-            </ItemDescription>
-          </ItemContent>
-          <ItemActions>
-            <Switch
-              :model-value="appSettings.window.enableLayeredCaptureWorkaround"
-              @update:model-value="(value) => updateWindowLayeredCaptureWorkaround(Boolean(value))"
-            />
-          </ItemActions>
-        </Item>
-
-        <Item variant="surface" size="sm">
-          <ItemContent>
-            <ItemTitle>
-              {{ t('settings.function.windowControl.resetResolution.mode.label') }}
-            </ItemTitle>
-            <ItemDescription>
-              {{ t('settings.function.windowControl.resetResolution.mode.description') }}
-            </ItemDescription>
-          </ItemContent>
-          <ItemActions>
-            <Select
-              :model-value="resetResolutionMode"
-              @update:model-value="(value) => handleResetResolutionModeChange(String(value))"
-            >
-              <SelectTrigger class="w-36">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="screen">
-                  {{ t('settings.function.windowControl.resetResolution.mode.screen') }}
-                </SelectItem>
-                <SelectItem value="custom">
-                  {{ t('settings.function.windowControl.resetResolution.mode.custom') }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </ItemActions>
-        </Item>
-
-        <Item v-if="resetResolutionMode === 'custom'" variant="surface" size="sm">
-          <ItemContent>
-            <ItemTitle>
-              {{ t('settings.function.windowControl.resetResolution.width.label') }}
-            </ItemTitle>
-            <ItemDescription>
-              {{ t('settings.function.windowControl.resetResolution.width.description') }}
-            </ItemDescription>
-          </ItemContent>
-          <ItemActions>
-            <Input
-              v-model.number="inputResetWidth"
-              type="number"
-              :min="1"
-              class="w-24"
-              @blur="handleResetResolutionChange"
-              @keydown.enter="handleResetResolutionChange"
-            />
-            <span class="text-sm text-muted-foreground">px</span>
-          </ItemActions>
-        </Item>
-
-        <Item v-if="resetResolutionMode === 'custom'" variant="surface" size="sm">
-          <ItemContent>
-            <ItemTitle>
-              {{ t('settings.function.windowControl.resetResolution.height.label') }}
-            </ItemTitle>
-            <ItemDescription>
-              {{ t('settings.function.windowControl.resetResolution.height.description') }}
-            </ItemDescription>
-          </ItemContent>
-          <ItemActions>
-            <Input
-              v-model.number="inputResetHeight"
-              type="number"
-              :min="1"
-              class="w-24"
-              @blur="handleResetResolutionChange"
-              @keydown.enter="handleResetResolutionChange"
-            />
-            <span class="text-sm text-muted-foreground">px</span>
           </ItemActions>
         </Item>
       </div>
