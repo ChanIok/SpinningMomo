@@ -135,6 +135,14 @@ auto prepare_transform_actions(core::AppState& state, HWND target_window, int ta
       target_width, target_height, screen_w, screen_h);
 
   if (state.overlay->running.load(std::memory_order_acquire)) {
+    // 虚拟屏叠加层模式下，目标尺寸已回到展示屏内：先停叠加层捕获并归还光标/隐藏叠加层，
+    // 暂保留虚拟屏分辨率，待游戏窗口迁回展示屏后再在 post_transform_actions 中恢复虚拟屏。
+    if (state.overlay->mode == features::overlay::OverlayMode::VirtualDisplay &&
+        !will_need_overlay) {
+      features::overlay::stop_overlay(state, false, false);
+      return false;
+    }
+
     // overlay 已运行，冻结当前帧
     state.overlay->is_transforming.store(true, std::memory_order_release);
     features::overlay::freeze_overlay(state);
@@ -188,6 +196,11 @@ auto post_transform_actions(core::AppState& state, HWND target_window,
       // 不需要 overlay：停止
       features::overlay::stop_overlay(state);
     }
+  }
+
+  // 叠加层已停止（含变换前已按三步时序停掉的虚拟屏会话）：游戏窗口已离开虚拟屏，此时安全恢复虚拟屏模式。
+  if (!state.overlay->running.load(std::memory_order_acquire)) {
+    features::overlay::restore_virtual_display_if_needed(state);
   }
 
   // 重启 letterbox
@@ -488,10 +501,11 @@ auto reset_window_transform(core::AppState& state) -> void {
   const int target_w = reset_resolution.width > 0 ? reset_resolution.width : screen_w;
   const int target_h = reset_resolution.height > 0 ? reset_resolution.height : screen_h;
 
-  // 若重置后的目标尺寸不再需要叠加层，先立刻停掉叠加层并恢复虚拟屏与鼠标，再把游戏迁回展示屏。
+  // 若重置后的目标尺寸不再需要叠加层，先停掉叠加层捕获并归还光标、隐藏叠加层，
+  // 待游戏窗口迁回展示屏后再恢复虚拟屏原始分辨率，避免游戏还在虚拟屏上时被缩屏挤压。
   if (state.overlay->running.load(std::memory_order_acquire) &&
       !features::overlay::geometry::should_use_overlay(target_w, target_h, screen_w, screen_h)) {
-    features::overlay::stop_overlay(state, false);
+    features::overlay::stop_overlay(state, false, false);
   }
 
   std::expected<void, std::string> result = std::unexpected("Unknown reset mode");
@@ -505,6 +519,10 @@ auto reset_window_transform(core::AppState& state) -> void {
   } else {
     result = features::window_control::reset_window_to_screen(state, *target_window, *monitor_info,
                                                               options);
+  }
+
+  if (!state.overlay->running.load(std::memory_order_acquire)) {
+    features::overlay::restore_virtual_display_if_needed(state);
   }
 
   if (!result) {

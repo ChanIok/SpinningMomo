@@ -35,7 +35,10 @@ auto destroy_overlay_window(core::AppState& state) -> void;
 // 注销叠加层窗口类
 auto unregister_overlay_window_class(HINSTANCE instance) -> void;
 
-// 恢复游戏窗口
+// 撤销叠加层在 MoveWindow 模式下施加到目标窗口的分层透明样式
+auto restore_target_window_style(core::AppState& state) -> void;
+
+// 恢复游戏窗口位置与激活状态
 auto restore_game_window(core::AppState& state) -> void;
 
 }  // namespace features::overlay::window

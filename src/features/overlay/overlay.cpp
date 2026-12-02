@@ -121,7 +121,8 @@ auto notify_floating_window_shown(core::AppState& state) -> void {
   }
 }
 
-auto stop_overlay_runtime(core::AppState& state, bool restore_target_window) -> void {
+auto stop_overlay_runtime(core::AppState& state, bool restore_target_window,
+                          bool restore_virtual_display) -> void {
   auto& overlay_state = *state.overlay;
 
   overlay_state.running.store(false, std::memory_order_release);
@@ -138,11 +139,15 @@ auto stop_overlay_runtime(core::AppState& state, bool restore_target_window) -> 
     interaction::return_cursor_to_viewing_monitor(state);
   }
 
+  // 无论调用方后续是否自行重新定位窗口，MoveWindow 模式下叠加层施加的
+  // WS_EX_LAYERED（透明）都必须无条件撤销。
+  window::restore_target_window_style(state);
+
   if (restore_target_window) {
     window::restore_game_window(state);
   }
 
-  if (overlay_state.mode == OverlayMode::VirtualDisplay) {
+  if (overlay_state.mode == OverlayMode::VirtualDisplay && restore_virtual_display) {
     restore_virtual_display_if_needed(state);
   }
 
@@ -247,6 +252,11 @@ auto start_overlay(core::AppState& state, HWND target_window,
   }
 
   auto [width, height] = dimensions_result.value();
+  if (width <= 0 || height <= 0) {
+    overlay_state.window.target_window = nullptr;
+    return std::unexpected(
+        std::format("Target window has invalid client dimensions: {}x{}", width, height));
+  }
   auto screen_width = utils::display::rect_width(monitor_info.monitor_rect);
   auto screen_height = utils::display::rect_height(monitor_info.monitor_rect);
 
@@ -301,10 +311,11 @@ auto start_overlay(core::AppState& state, HWND target_window,
   return {};
 }
 
-auto stop_overlay(core::AppState& state, bool restore_target_window) -> void {
+auto stop_overlay(core::AppState& state, bool restore_target_window, bool restore_virtual_display)
+    -> void {
   Logger().debug("Stopping overlay");
 
-  stop_overlay_runtime(state, restore_target_window);
+  stop_overlay_runtime(state, restore_target_window, restore_virtual_display);
   schedule_overlay_cleanup(state);
 
   Logger().debug("Overlay stopped");

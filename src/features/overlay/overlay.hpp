@@ -32,9 +32,10 @@ auto start_overlay(core::AppState& state, HWND target_window,
                    bool freeze_after_first_frame = false) -> std::expected<void, std::string>;
 
 // 停止叠加层。
-// restore_target_window 为 true 时，按“正常关闭”处理；
-// 为 false 时，按“目标窗口已失效”处理，不再尝试恢复目标窗口。
-auto stop_overlay(core::AppState& state, bool restore_target_window = true) -> void;
+// restore_target_window 为 true 时，将目标窗口恢复回展示屏；
+// restore_virtual_display 为 false 时保留虚拟屏当前模式，交由调用方在迁回窗口后再恢复。
+auto stop_overlay(core::AppState& state, bool restore_target_window = true,
+                  bool restore_virtual_display = true) -> void;
 
 // 冻结叠加层（保持当前帧，停止处理新帧）
 auto freeze_overlay(core::AppState& state) -> void;

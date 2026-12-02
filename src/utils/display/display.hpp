@@ -49,6 +49,9 @@ auto restore_monitor_mode(const DisplayModeSnapshot& snapshot) -> std::expected<
 
 auto get_primary_monitor() -> std::expected<MonitorInfo, std::string>;
 
+// 获取指定显示器的有效 DPI；失败或句柄无效时返回 0。
+auto get_monitor_effective_dpi(HMONITOR monitor) -> UINT;
+
 auto rect_width(const RECT& rect) -> int;
 auto rect_height(const RECT& rect) -> int;
 auto are_rects_equal(const RECT& lhs, const RECT& rhs) -> bool;

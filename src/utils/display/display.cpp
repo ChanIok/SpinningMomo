@@ -3,6 +3,7 @@
 #include "vendor/std.hpp"
 
 #include "vendor/windows.hpp"
+#include "vendor/windows/shellscalingapi.hpp"
 
 #include "utils/logger/logger.hpp"
 #include "utils/string/string.hpp"
@@ -475,6 +476,20 @@ auto get_primary_monitor() -> std::expected<MonitorInfo, std::string> {
   }
 
   return query_monitor_info(monitor);
+}
+
+auto get_monitor_effective_dpi(HMONITOR monitor) -> UINT {
+  if (!monitor) {
+    return 0;
+  }
+
+  UINT dpi_x = 0;
+  UINT dpi_y = 0;
+  if (FAILED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y))) {
+    return 0;
+  }
+
+  return dpi_x;
 }
 
 auto get_working_monitor(HWND anchor_hwnd, bool anchor_visible)

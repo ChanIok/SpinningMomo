@@ -31,6 +31,11 @@ auto calculate_overlay_dimensions(int game_width, int game_height, int screen_wi
 
 auto should_use_overlay(int game_width, int game_height, int screen_width, int screen_height)
     -> bool {
+  constexpr int kMaxOverlaySourceDimension = 30720;
+  if (game_width <= 0 || game_height <= 0 || screen_width <= 0 || screen_height <= 0 ||
+      game_width > kMaxOverlaySourceDimension || game_height > kMaxOverlaySourceDimension) {
+    return false;
+  }
   return game_width > screen_width || game_height > screen_height;
 }
 

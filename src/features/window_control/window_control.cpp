@@ -411,9 +411,55 @@ auto resize_and_center_window(core::AppState& state, HWND hwnd, int width, int h
   }
   exStyle = ex_style_result.value();
 
+  const UINT dpi_before = GetDpiForWindow(hwnd);
+  const HMONITOR monitor_before = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  const HMONITOR target_monitor = MonitorFromRect(&screen_rect, MONITOR_DEFAULTTONEAREST);
+  const bool crossing_monitor =
+      monitor_before != nullptr && target_monitor != nullptr && monitor_before != target_monitor;
+  const UINT target_dpi =
+      crossing_monitor ? utils::display::get_monitor_effective_dpi(target_monitor) : 0;
+  const bool crossing_dpi =
+      crossing_monitor && dpi_before != 0 && target_dpi != 0 && dpi_before != target_dpi;
+
+  UINT flags = SWP_NOZORDER;
+  if (!activate) {
+    flags |= SWP_NOACTIVATE;
+  }
+
   // 如果是有边框窗口且需要超出屏幕尺寸（或强制无边框，例如迁往更大的虚拟屏），转换为无边框
   const bool should_be_borderless = force_borderless || width >= screen_w || height >= screen_h;
-  if ((style & WS_OVERLAPPEDWINDOW) && should_be_borderless) {
+  bool style_changed = false;
+
+  // 跨不同 DPI 显示器（96->144 与 144->96 双向均会复现）以无边框 WS_POPUP 直接切换时，
+  // UE5 处理 WM_DPICHANGED 容易把无边框窗口塌陷成 65535x2/65535x0。
+  // 仅在实际跨 DPI 时临时切为有边框 WS_OVERLAPPEDWINDOW 完成切换，避免同 DPI
+  // 多屏普通模式多出边框闪烁。
+  if (crossing_dpi && should_be_borderless && ((style & WS_POPUP) != 0)) {
+    DWORD transit_style = (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW;
+    if (auto r =
+            set_window_long_checked(hwnd, GWL_STYLE, static_cast<LONG>(transit_style),
+                                    "Failed to enable bordered transit style (SetWindowLong).");
+        !r) {
+      return std::unexpected{r.error()};
+    }
+
+    const int transit_w = std::min(width, screen_w);
+    const int transit_h = std::min(height, screen_h);
+    const int transit_left = screen_rect.left + (screen_w - transit_w) / 2;
+    const int transit_top = screen_rect.top + (screen_h - transit_h) / 2;
+
+    if (!SetWindowPos(hwnd, nullptr, transit_left, transit_top, transit_w, transit_h,
+                      flags | SWP_FRAMECHANGED)) {
+      return std::unexpected{"Failed to move window across monitor with bordered transit."};
+    }
+
+    if (auto r = set_window_long_checked(hwnd, GWL_STYLE, static_cast<LONG>(style),
+                                         "Failed to restore borderless style (SetWindowLong).");
+        !r) {
+      return std::unexpected{r.error()};
+    }
+    style_changed = true;
+  } else if ((style & WS_OVERLAPPEDWINDOW) && should_be_borderless) {
     style &= ~(WS_OVERLAPPEDWINDOW);
     style |= WS_POPUP;
     if (auto r = set_window_long_checked(hwnd, GWL_STYLE, static_cast<LONG>(style),
@@ -421,6 +467,7 @@ auto resize_and_center_window(core::AppState& state, HWND hwnd, int width, int h
         !r) {
       return std::unexpected{r.error()};
     }
+    style_changed = true;
   }
   // 如果是无边框窗口且尺寸小于屏幕且未强制无边框，转换为有边框
   else if ((style & WS_POPUP) && !should_be_borderless) {
@@ -431,6 +478,7 @@ auto resize_and_center_window(core::AppState& state, HWND hwnd, int width, int h
         !r) {
       return std::unexpected{r.error()};
     }
+    style_changed = true;
   }
 
   // 调整窗口大小
@@ -449,14 +497,36 @@ auto resize_and_center_window(core::AppState& state, HWND hwnd, int width, int h
   int newLeft = screen_rect.left + (screen_w - width) / 2 + borderOffsetX;
   int newTop = screen_rect.top + (screen_h - height) / 2 + borderOffsetY;
 
-  UINT flags = SWP_NOZORDER;
-  if (!activate) {
-    flags |= SWP_NOACTIVATE;
-  }
+  const UINT final_flags = style_changed ? (flags | SWP_FRAMECHANGED) : flags;
 
   // 设置新的窗口大小和位置
-  if (!SetWindowPos(hwnd, nullptr, newLeft, newTop, totalWidth, totalHeight, flags)) {
+  if (!SetWindowPos(hwnd, nullptr, newLeft, newTop, totalWidth, totalHeight, final_flags)) {
     return std::unexpected{"Failed to set window position and size (SetWindowPos)."};
+  }
+
+  const UINT dpi_after = GetDpiForWindow(hwnd);
+  if (dpi_before != 0 && dpi_after != 0 && dpi_before != dpi_after) {
+    RECT rect_after_first{};
+    GetClientRect(hwnd, &rect_after_first);
+    const int first_w = rect_after_first.right - rect_after_first.left;
+    const int first_h = rect_after_first.bottom - rect_after_first.top;
+
+    if (first_w != width || first_h != height) {
+      if (!SetWindowPos(hwnd, nullptr, newLeft, newTop, totalWidth, totalHeight,
+                        flags | SWP_FRAMECHANGED)) {
+        return std::unexpected{
+            "Failed to re-apply window position and size after DPI change (SetWindowPos)."};
+      }
+      RECT rect_after_second{};
+      GetClientRect(hwnd, &rect_after_second);
+      Logger().info("Cross-DPI transform settled (dpi {}->{}, client {}x{} -> {}x{}, target {}x{})",
+                    dpi_before, dpi_after, first_w, first_h,
+                    rect_after_second.right - rect_after_second.left,
+                    rect_after_second.bottom - rect_after_second.top, width, height);
+    } else {
+      Logger().info("Cross-DPI transform settled (dpi {}->{}, client {}x{}, target {}x{})",
+                    dpi_before, dpi_after, first_w, first_h, width, height);
+    }
   }
 
   // 窗口调整成功后，始终将任务栏置底
