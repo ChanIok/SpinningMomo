@@ -109,8 +109,9 @@ auto window_manager_thread_proc(core::AppState& state, std::stop_token token) ->
 
   overlay_state.window.timer_window = timer_window;
 
-  // 设置定时器
-  SetTimer(timer_window, 1, 16, nullptr);  // ~60 FPS
+  // 设置定时器：单屏移窗模式 ~60Hz；虚拟屏模式仅做轻量坐标路由 ~120Hz。
+  const UINT timer_interval_ms = overlay_state.mode == OverlayMode::VirtualDisplay ? 8u : 16u;
+  SetTimer(timer_window, 1, timer_interval_ms, nullptr);
 
   // 消息循环
   MSG msg;
@@ -122,21 +123,10 @@ auto window_manager_thread_proc(core::AppState& state, std::stop_token token) ->
 
     switch (msg.message) {
       case WM_TIMER:
-        // 更新游戏窗口位置
-        interaction::update_game_window_position(state);
-        break;
-
-      case WM_GAME_WINDOW_FOREGROUND:
-        // 确保叠加层窗口在游戏窗口上方
-        if (overlay_state.window.overlay_hwnd && overlay_state.window.target_window) {
-          SetWindowPos(overlay_state.window.overlay_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-          SetWindowPos(overlay_state.window.overlay_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
-                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-          SetWindowPos(overlay_state.window.target_window, overlay_state.window.overlay_hwnd, 0, 0,
-                       0, 0,
-                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS |
-                           SWP_ASYNCWINDOWPOS);
+        if (overlay_state.mode == OverlayMode::VirtualDisplay) {
+          interaction::update_virtual_display_cursor(state);
+        } else {
+          interaction::update_game_window_position(state);
         }
         break;
 
@@ -147,6 +137,10 @@ auto window_manager_thread_proc(core::AppState& state, std::stop_token token) ->
         interaction::handle_window_event(state, event, hwnd);
         break;
       }
+
+      case WM_FLOATING_WINDOW_SHOWN:
+        interaction::handle_floating_window_shown(state);
+        break;
     }
 
     TranslateMessage(&msg);

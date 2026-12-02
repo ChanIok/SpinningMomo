@@ -94,7 +94,8 @@ auto on_frame_arrived(core::AppState& state, utils::graphics::capture::Direct3D1
     // direct-start 不一定会再收到一次前台切换事件；
     // 首次显示后主动同步一次焦点状态，确保任务栏压制与窗口层级立即进入正确状态。
     features::overlay::interaction::refresh_focus_state(state);
-    if (state.overlay->interaction.is_game_focused) {
+    if (state.overlay->mode == OverlayMode::MoveWindow &&
+        state.overlay->interaction.is_game_focused) {
       features::overlay::interaction::suppress_taskbar_redraw(state);
     }
 
@@ -137,6 +138,9 @@ auto initialize_capture(core::AppState& state, HWND target_window, int width, in
   };
 
   utils::graphics::capture::CaptureSessionOptions capture_options;
+  // MoveWindow 模式由物理屏原生光标显示，VirtualDisplay 模式由叠加层 D3D11 自绘光标，均不开启 WGC
+  // 光标捕获。
+  capture_options.capture_cursor = false;
   if (overlay_state.enable_hdr) {
     capture_options.pixel_format =
         winrt::Windows::Graphics::DirectX::DirectXPixelFormat::R16G16B16A16Float;

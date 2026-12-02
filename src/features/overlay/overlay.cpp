@@ -15,6 +15,7 @@
 #include "features/overlay/threads.hpp"
 #include "features/overlay/types.hpp"
 #include "features/overlay/window.hpp"
+#include "features/settings/state.hpp"
 #include "utils/display/display.hpp"
 #include "utils/graphics/hdr.hpp"
 #include "utils/logger/logger.hpp"
@@ -47,6 +48,79 @@ auto schedule_overlay_cleanup(core::AppState& state) -> void {
   }
 }
 
+auto is_virtual_display_mode_enabled(const core::AppState& state) -> bool {
+  return state.settings && state.settings->raw.window.use_virtual_display_overlay;
+}
+
+auto restore_virtual_display_if_needed(core::AppState& state) -> void {
+  auto& vd = state.overlay->virtual_display;
+  if (vd.saved_mode) {
+    if (auto result = utils::display::restore_monitor_mode(*vd.saved_mode); !result) {
+      Logger().warn("Failed to restore virtual display mode: {}", result.error());
+    }
+    vd.saved_mode.reset();
+  }
+  vd.device_path.clear();
+  vd.monitor_info = {};
+}
+
+auto prepare_virtual_display_for_size(core::AppState& state,
+                                      const utils::display::MonitorInfo& viewing_monitor,
+                                      int required_width, int required_height)
+    -> std::expected<utils::display::MonitorInfo, std::string> {
+  if (!state.settings) {
+    return std::unexpected{"Settings state is not initialized."};
+  }
+
+  const auto& device_path = state.settings->raw.window.virtual_display_device_path;
+  if (device_path.empty()) {
+    return std::unexpected{
+        "Virtual display overlay is enabled, but no virtual display is selected in settings."};
+  }
+
+  auto& vd = state.overlay->virtual_display;
+  if (vd.saved_mode && vd.saved_mode->device_path != device_path) {
+    restore_virtual_display_if_needed(state);
+  }
+
+  auto current_virtual = utils::display::get_monitor_by_device_path(device_path);
+  if (!current_virtual) {
+    return std::unexpected{current_virtual.error()};
+  }
+
+  if (utils::display::are_rects_equal(viewing_monitor.monitor_rect,
+                                      current_virtual->monitor_rect)) {
+    return std::unexpected{
+        "Virtual display cannot be the same monitor as the target viewing display."};
+  }
+
+  auto fit_result =
+      utils::display::ensure_monitor_fits_size(device_path, required_width, required_height);
+  if (!fit_result) {
+    return std::unexpected{fit_result.error()};
+  }
+
+  // 仅保存首次切换前的原始模式，避免会话内多次切换分辨率覆盖掉初始状态。
+  if (fit_result->mode_changed && fit_result->previous_mode && !vd.saved_mode) {
+    vd.saved_mode = fit_result->previous_mode;
+  }
+  vd.device_path = device_path;
+  vd.monitor_info = fit_result->monitor_info;
+  return fit_result->monitor_info;
+}
+
+auto notify_floating_window_shown(core::AppState& state) -> void {
+  if (!state.overlay || !state.overlay->running.load(std::memory_order_acquire) ||
+      state.overlay->mode != OverlayMode::VirtualDisplay) {
+    return;
+  }
+
+  if (HWND timer_window = state.overlay->window.timer_window;
+      timer_window && IsWindow(timer_window)) {
+    PostMessageW(timer_window, WM_FLOATING_WINDOW_SHOWN, 0, 0);
+  }
+}
+
 auto stop_overlay_runtime(core::AppState& state, bool restore_target_window) -> void {
   auto& overlay_state = *state.overlay;
 
@@ -57,15 +131,32 @@ auto stop_overlay_runtime(core::AppState& state, bool restore_target_window) -> 
 
   threads::stop_threads(state);
   capture::stop_capture(state);
+  // 先等待钩子与窗口管理线程完全退出，再恢复光标、游戏窗口与虚拟屏分辨率，避免并发竞争。
+  threads::wait_for_threads(state);
+
+  if (overlay_state.mode == OverlayMode::VirtualDisplay) {
+    interaction::return_cursor_to_viewing_monitor(state);
+  }
 
   if (restore_target_window) {
     window::restore_game_window(state);
   }
 
+  if (overlay_state.mode == OverlayMode::VirtualDisplay) {
+    restore_virtual_display_if_needed(state);
+  }
+
   window::hide_overlay_window(state);
   overlay_state.window.target_window = nullptr;
+  overlay_state.rendering.has_scene_frame = false;
+  overlay_state.rendering.capture_srv_source = nullptr;
+  overlay_state.virtual_display.cursor_state = VirtualCursorState::Inactive;
+  overlay_state.virtual_display.draw_cursor.store(false, std::memory_order_release);
+  overlay_state.virtual_display.last_observed_cursor_visible = false;
+  overlay_state.virtual_display.last_observed_cursor_handle = nullptr;
+  overlay_state.virtual_display.last_observed_cursor_pos = {};
+  overlay_state.mode = OverlayMode::MoveWindow;
 
-  threads::wait_for_threads(state);
   interaction::cleanup_interaction(state);
 }
 
@@ -112,6 +203,20 @@ auto start_overlay(core::AppState& state, HWND target_window,
   overlay_state.window.screen_width = utils::display::rect_width(monitor_rect);
   overlay_state.window.screen_height = utils::display::rect_height(monitor_rect);
 
+  overlay_state.mode = is_virtual_display_mode_enabled(state) ? OverlayMode::VirtualDisplay
+                                                              : OverlayMode::MoveWindow;
+  overlay_state.virtual_display.cursor_state = VirtualCursorState::Inactive;
+  overlay_state.virtual_display.draw_cursor.store(false, std::memory_order_release);
+  overlay_state.virtual_display.last_relative_x = 0.5;
+  overlay_state.virtual_display.last_relative_y = 0.5;
+  overlay_state.virtual_display.saved_cursor_speed.reset();
+  overlay_state.virtual_display.applied_cursor_speed = 0;
+  overlay_state.virtual_display.last_cursor_speed_src_size = {};
+  overlay_state.virtual_display.last_cursor_speed_dest_size = {};
+  overlay_state.virtual_display.last_observed_cursor_visible = false;
+  overlay_state.virtual_display.last_observed_cursor_handle = nullptr;
+  overlay_state.virtual_display.last_observed_cursor_pos = {};
+
   // 检查窗口是否已初始化，如果未初始化则进行初始化
   if (!overlay_state.window.overlay_hwnd) {
     HINSTANCE instance = GetModuleHandle(nullptr);
@@ -121,6 +226,7 @@ auto start_overlay(core::AppState& state, HWND target_window,
       return std::unexpected(result.error());
     }
   }
+  window::configure_overlay_window_mode(state);
 
   // 获取窗口尺寸
   auto dimensions_result = geometry::get_window_dimensions(target_window);

@@ -13,6 +13,8 @@ struct OverlayState {
   CaptureState capture_state;
   InteractionState interaction;
   ThreadState threads;
+  OverlayMode mode = OverlayMode::MoveWindow;
+  VirtualDisplayState virtual_display;
   bool enable_hdr = false;
 
   std::condition_variable frame_available;

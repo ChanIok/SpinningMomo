@@ -26,6 +26,9 @@ auto hide_overlay_window(core::AppState& state) -> void;
 // 更新叠加层窗口尺寸
 auto set_overlay_window_size(core::AppState& state, int game_width, int game_height) -> void;
 
+// 按当前叠加层模式同步叠加层窗口样式（单屏移窗穿透 / 虚拟屏接管点击）
+auto configure_overlay_window_mode(core::AppState& state) -> void;
+
 // 销毁叠加层窗口
 auto destroy_overlay_window(core::AppState& state) -> void;
 

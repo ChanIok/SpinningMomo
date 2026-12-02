@@ -117,11 +117,15 @@ auto prepare_transform_actions(core::AppState& state, HWND target_window, int ta
 
   const auto& screen = monitor_info.monitor_rect;
   const auto& overlay_window = state.overlay->window;
+  const auto expected_mode = features::overlay::is_virtual_display_mode_enabled(state)
+                                 ? features::overlay::OverlayMode::VirtualDisplay
+                                 : features::overlay::OverlayMode::MoveWindow;
   if (state.overlay->running.load(std::memory_order_acquire) &&
-      (overlay_window.screen_left != screen.left || overlay_window.screen_top != screen.top ||
+      (state.overlay->mode != expected_mode || overlay_window.screen_left != screen.left ||
+       overlay_window.screen_top != screen.top ||
        overlay_window.screen_width != utils::display::rect_width(screen) ||
        overlay_window.screen_height != utils::display::rect_height(screen))) {
-    // 停止旧屏幕上的交互会话，再以本次变换的屏幕启动，避免继续用旧坐标移动游戏。
+    // 展示屏或叠加层模式已变更：停止旧会话，再按本次配置重新启动。
     features::overlay::stop_overlay(state);
   }
 
@@ -175,7 +179,11 @@ auto post_transform_actions(core::AppState& state, HWND target_window,
     if (still_needs_overlay) {
       // 仍需 overlay：解冻继续
       features::overlay::unfreeze_overlay(state);
-      features::overlay::interaction::suppress_taskbar_redraw(state);
+      if (state.overlay->mode == features::overlay::OverlayMode::MoveWindow) {
+        features::overlay::interaction::suppress_taskbar_redraw(state);
+      } else {
+        features::overlay::interaction::refresh_focus_state(state);
+      }
     } else {
       // 不需要 overlay：停止
       features::overlay::stop_overlay(state);
@@ -190,6 +198,39 @@ auto post_transform_actions(core::AppState& state, HWND target_window,
                      letterbox_result.error());
     }
   }
+}
+
+struct TransformPlacement {
+  utils::display::MonitorInfo monitor_info;
+  features::window_control::TransformOptions options{.activate_window = true};
+};
+
+// 解析本次变换实际放置游戏窗口的显示器：
+// 开启虚拟屏叠加层且目标尺寸超出展示屏时，调整虚拟屏分辨率并将游戏窗口无边框迁入虚拟屏；
+// 否则直接放置在展示屏。
+auto resolve_transform_placement(core::AppState& state,
+                                 const utils::display::MonitorInfo& viewing_monitor,
+                                 const features::window_control::Resolution& target_resolution)
+    -> std::expected<TransformPlacement, std::string> {
+  TransformPlacement placement{.monitor_info = viewing_monitor};
+
+  const int screen_w = utils::display::rect_width(viewing_monitor.monitor_rect);
+  const int screen_h = utils::display::rect_height(viewing_monitor.monitor_rect);
+  const bool will_need_overlay = features::overlay::geometry::should_use_overlay(
+      target_resolution.width, target_resolution.height, screen_w, screen_h);
+
+  if (state.overlay->enabled && features::overlay::is_virtual_display_mode_enabled(state) &&
+      will_need_overlay) {
+    auto virtual_monitor = features::overlay::prepare_virtual_display_for_size(
+        state, viewing_monitor, target_resolution.width, target_resolution.height);
+    if (!virtual_monitor) {
+      return std::unexpected{virtual_monitor.error()};
+    }
+    placement.monitor_info = *virtual_monitor;
+    placement.options.force_borderless = true;
+  }
+
+  return placement;
 }
 
 // 比例变换的完整协程流程
@@ -220,6 +261,14 @@ auto transform_ratio_async(core::AppState& state, size_t ratio_index, double rat
   Logger().info("Window transform target (ratio change): {}x{}", new_resolution.width,
                 new_resolution.height);
 
+  auto placement = resolve_transform_placement(state, *monitor_info, new_resolution);
+  if (!placement) {
+    core::notifications::show_notification(
+        state, state.i18n->texts["label.app_name"],
+        state.i18n->texts["message.overlay_start_failed"] + placement.error());
+    co_return;
+  }
+
   // 准备变换
   bool needs_wait_first_frame = prepare_transform_actions(
       state, *target_window, new_resolution.width, new_resolution.height, *monitor_info);
@@ -233,14 +282,14 @@ auto transform_ratio_async(core::AppState& state, size_t ratio_index, double rat
   }
 
   // 应用窗口变换
-  features::window_control::TransformOptions options{.activate_window = true};
-
   auto result = features::window_control::apply_window_transform(
-      state, *target_window, new_resolution, *monitor_info, options);
+      state, *target_window, new_resolution, placement->monitor_info, placement->options);
   if (!result) {
     state.overlay->is_transforming.store(false, std::memory_order_release);
     if (state.overlay->running.load(std::memory_order_acquire)) {
       features::overlay::unfreeze_overlay(state);
+    } else {
+      features::overlay::restore_virtual_display_if_needed(state);
     }
     core::notifications::show_notification(
         state, state.i18n->texts["label.app_name"],
@@ -300,6 +349,14 @@ auto transform_resolution_async(core::AppState& state, size_t resolution_index)
   Logger().info("Window transform target (resolution change): {}x{}", new_resolution.width,
                 new_resolution.height);
 
+  auto placement = resolve_transform_placement(state, *monitor_info, new_resolution);
+  if (!placement) {
+    core::notifications::show_notification(
+        state, state.i18n->texts["label.app_name"],
+        state.i18n->texts["message.overlay_start_failed"] + placement.error());
+    co_return;
+  }
+
   // 准备变换
   bool needs_wait_first_frame = prepare_transform_actions(
       state, *target_window, new_resolution.width, new_resolution.height, *monitor_info);
@@ -313,14 +370,14 @@ auto transform_resolution_async(core::AppState& state, size_t resolution_index)
   }
 
   // 应用窗口变换
-  features::window_control::TransformOptions options{.activate_window = true};
-
   auto result = features::window_control::apply_window_transform(
-      state, *target_window, new_resolution, *monitor_info, options);
+      state, *target_window, new_resolution, placement->monitor_info, placement->options);
   if (!result) {
     state.overlay->is_transforming.store(false, std::memory_order_release);
     if (state.overlay->running.load(std::memory_order_acquire)) {
       features::overlay::unfreeze_overlay(state);
+    } else {
+      features::overlay::restore_virtual_display_if_needed(state);
     }
     core::notifications::show_notification(
         state, state.i18n->texts["label.app_name"],
@@ -426,6 +483,16 @@ auto reset_window_transform(core::AppState& state) -> void {
   features::window_control::TransformOptions options{.activate_window = true};
 
   const auto& reset_resolution = state.settings->raw.window.reset_resolution;
+  const int screen_w = utils::display::rect_width(monitor_info->monitor_rect);
+  const int screen_h = utils::display::rect_height(monitor_info->monitor_rect);
+  const int target_w = reset_resolution.width > 0 ? reset_resolution.width : screen_w;
+  const int target_h = reset_resolution.height > 0 ? reset_resolution.height : screen_h;
+
+  // 若重置后的目标尺寸不再需要叠加层，先立刻停掉叠加层并恢复虚拟屏与鼠标，再把游戏迁回展示屏。
+  if (state.overlay->running.load(std::memory_order_acquire) &&
+      !features::overlay::geometry::should_use_overlay(target_w, target_h, screen_w, screen_h)) {
+    features::overlay::stop_overlay(state, false);
+  }
 
   std::expected<void, std::string> result = std::unexpected("Unknown reset mode");
   if (reset_resolution.width > 0 && reset_resolution.height > 0) {

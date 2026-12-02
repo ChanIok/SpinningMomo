@@ -40,8 +40,8 @@ auto reset_window_to_screen(core::AppState& state, HWND target_window,
     -> std::expected<void, std::string>;
 
 auto resize_and_center_window(core::AppState& state, HWND hwnd, int width, int height,
-                              const utils::display::MonitorInfo& monitor_info, bool activate)
-    -> std::expected<void, std::string>;
+                              const utils::display::MonitorInfo& monitor_info, bool activate,
+                              bool force_borderless = false) -> std::expected<void, std::string>;
 
 auto start_center_lock_monitor(core::AppState& state) -> std::expected<void, std::string>;
 

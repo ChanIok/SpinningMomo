@@ -118,6 +118,8 @@ struct AppSettings {
   // window 分组 - 窗口相关设置
   struct Window {
     std::string monitor_device_path = "";            // 空表示跟随悬浮窗，否则固定到显示器设备路径
+    bool use_virtual_display_overlay = false;        // 叠加层启用虚拟显示器承载模式
+    std::string virtual_display_device_path = "";    // 虚拟显示器设备路径
     std::string target_title = "";                   // 目标窗口标题
     bool center_lock_cursor = false;                 // 锁鼠时强制居中
     bool enable_layered_capture_workaround = false;  // 超屏时临时启用 layered 捕获兼容方案

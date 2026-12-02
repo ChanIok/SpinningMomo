@@ -373,8 +373,8 @@ auto find_target_window(const std::wstring& configured_title) -> std::expected<H
 
 // 调整窗口大小并居中
 auto resize_and_center_window(core::AppState& state, HWND hwnd, int width, int height,
-                              const utils::display::MonitorInfo& monitor_info, bool activate)
-    -> std::expected<void, std::string> {
+                              const utils::display::MonitorInfo& monitor_info, bool activate,
+                              bool force_borderless) -> std::expected<void, std::string> {
   if (!hwnd || !IsWindow(hwnd)) {
     return std::unexpected{"Failed to resize window: Invalid window handle provided."};
   }
@@ -402,8 +402,9 @@ auto resize_and_center_window(core::AppState& state, HWND hwnd, int width, int h
   }
   exStyle = ex_style_result.value();
 
-  // 如果是有边框窗口且需要超出屏幕尺寸，转换为无边框
-  if ((style & WS_OVERLAPPEDWINDOW) && (width >= screen_w || height >= screen_h)) {
+  // 如果是有边框窗口且需要超出屏幕尺寸（或强制无边框，例如迁往更大的虚拟屏），转换为无边框
+  const bool should_be_borderless = force_borderless || width >= screen_w || height >= screen_h;
+  if ((style & WS_OVERLAPPEDWINDOW) && should_be_borderless) {
     style &= ~(WS_OVERLAPPEDWINDOW);
     style |= WS_POPUP;
     if (auto r = set_window_long_checked(hwnd, GWL_STYLE, static_cast<LONG>(style),
@@ -412,8 +413,8 @@ auto resize_and_center_window(core::AppState& state, HWND hwnd, int width, int h
       return std::unexpected{r.error()};
     }
   }
-  // 如果是无边框窗口且高度小于屏幕高度，转换为有边框
-  else if ((style & WS_POPUP) && width < screen_w && height < screen_h) {
+  // 如果是无边框窗口且尺寸小于屏幕且未强制无边框，转换为有边框
+  else if ((style & WS_POPUP) && !should_be_borderless) {
     style &= ~(WS_POPUP);
     style |= WS_OVERLAPPEDWINDOW;
     if (auto r = set_window_long_checked(hwnd, GWL_STYLE, static_cast<LONG>(style),
@@ -783,8 +784,9 @@ auto calculate_resolution_from_preset(double ratio, const ResolutionPresetInput&
 auto apply_window_transform(core::AppState& state, HWND target_window, const Resolution& resolution,
                             const utils::display::MonitorInfo& monitor_info,
                             const TransformOptions& options) -> std::expected<void, std::string> {
-  auto result = resize_and_center_window(state, target_window, resolution.width, resolution.height,
-                                         monitor_info, options.activate_window);
+  auto result =
+      resize_and_center_window(state, target_window, resolution.width, resolution.height,
+                               monitor_info, options.activate_window, options.force_borderless);
   if (!result) {
     return std::unexpected{result.error()};
   }

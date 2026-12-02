@@ -12,6 +12,7 @@
 #include "core/i18n/state.hpp"
 #include "core/i18n/types.hpp"
 #include "core/state/app_state.hpp"
+#include "features/overlay/overlay.hpp"
 #include "features/settings/menu.hpp"
 #include "features/settings/state.hpp"
 #include "features/settings/types.hpp"
@@ -163,6 +164,9 @@ auto show_window(core::AppState& state) -> void {
     // 先标记脏区再同步 UpdateWindow，确保启动后续初始化继续执行前完成首绘。
     request_repaint(state);
     UpdateWindow(state.floating_window->window.hwnd);
+
+    // 虚拟屏叠加层模式下，若浮窗位于游戏画面内容区外，通知叠加层将光标交接到浮窗。
+    features::overlay::notify_floating_window_shown(state);
   }
 }
 

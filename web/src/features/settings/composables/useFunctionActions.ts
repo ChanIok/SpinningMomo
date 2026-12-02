@@ -13,6 +13,20 @@ export const useFunctionActions = () => {
     })
   }
 
+  const updateWindowUseVirtualDisplayOverlay = async (useVirtualDisplayOverlay: boolean) => {
+    await store.updateSettings({
+      ...appSettings.value,
+      window: { ...appSettings.value.window, useVirtualDisplayOverlay },
+    })
+  }
+
+  const updateWindowVirtualDisplay = async (virtualDisplayDevicePath: string) => {
+    await store.updateSettings({
+      ...appSettings.value,
+      window: { ...appSettings.value.window, virtualDisplayDevicePath },
+    })
+  }
+
   const updateWindowTitle = async (title: string) => {
     await store.updateSettings({
       ...appSettings.value,
@@ -368,6 +382,8 @@ export const useFunctionActions = () => {
       window: {
         ...appSettings.value.window,
         monitorDevicePath: DEFAULT_APP_SETTINGS.window.monitorDevicePath,
+        useVirtualDisplayOverlay: DEFAULT_APP_SETTINGS.window.useVirtualDisplayOverlay,
+        virtualDisplayDevicePath: DEFAULT_APP_SETTINGS.window.virtualDisplayDevicePath,
         targetTitle: DEFAULT_APP_SETTINGS.window.targetTitle,
         centerLockCursor: DEFAULT_APP_SETTINGS.window.centerLockCursor,
         alignWindowSizeTo8: DEFAULT_APP_SETTINGS.window.alignWindowSizeTo8,
@@ -456,6 +472,8 @@ export const useFunctionActions = () => {
       window: {
         ...appSettings.value.window,
         monitorDevicePath: DEFAULT_APP_SETTINGS.window.monitorDevicePath,
+        useVirtualDisplayOverlay: DEFAULT_APP_SETTINGS.window.useVirtualDisplayOverlay,
+        virtualDisplayDevicePath: DEFAULT_APP_SETTINGS.window.virtualDisplayDevicePath,
         targetTitle: DEFAULT_APP_SETTINGS.window.targetTitle,
         enableLayeredCaptureWorkaround: DEFAULT_APP_SETTINGS.window.enableLayeredCaptureWorkaround,
         alignWindowSizeTo8: DEFAULT_APP_SETTINGS.window.alignWindowSizeTo8,
@@ -471,6 +489,8 @@ export const useFunctionActions = () => {
 
   return {
     updateWindowMonitor,
+    updateWindowUseVirtualDisplayOverlay,
+    updateWindowVirtualDisplay,
     updateWindowTitle,
     updateWindowCenterLockCursor,
     updateWindowLayeredCaptureWorkaround,

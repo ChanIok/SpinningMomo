@@ -26,6 +26,7 @@ struct Resolution {
 
 struct TransformOptions {
   bool activate_window = true;
+  bool force_borderless = false;
   std::optional<HWND> letterbox_window = std::nullopt;
 };
 

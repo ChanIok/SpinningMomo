@@ -9,6 +9,22 @@
 
 namespace features::overlay {
 
+// 检查配置是否启用虚拟显示器承载模式
+auto is_virtual_display_mode_enabled(const core::AppState& state) -> bool;
+
+// 确保虚拟显示器可用、与展示屏不同，且分辨率/方向足以容纳目标游戏尺寸。
+// 首次切换前的模式快照保存在 OverlayState 中，供停止叠加层时恢复。
+auto prepare_virtual_display_for_size(core::AppState& state,
+                                      const utils::display::MonitorInfo& viewing_monitor,
+                                      int required_width, int required_height)
+    -> std::expected<utils::display::MonitorInfo, std::string>;
+
+// 恢复本会话修改过的虚拟显示器模式快照
+auto restore_virtual_display_if_needed(core::AppState& state) -> void;
+
+// 悬浮窗显示时通知叠加层（用于虚拟屏模式下浮窗位于内容区外时的光标接力）
+auto notify_floating_window_shown(core::AppState& state) -> void;
+
 // 在调用方确定的屏幕上开始叠加层捕捉。
 // freeze_after_first_frame: 首帧渲染后自动冻结（用于窗口变换场景）
 auto start_overlay(core::AppState& state, HWND target_window,

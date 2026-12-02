@@ -24,6 +24,15 @@ auto uninstall_hooks(core::AppState& state) -> void;
 // 更新游戏窗口位置
 auto update_game_window_position(core::AppState& state) -> void;
 
+// 虚拟显示器模式：轮询更新光标路由状态（防滑出虚拟屏 + 浮窗无感接力）
+auto update_virtual_display_cursor(core::AppState& state) -> void;
+
+// 虚拟显示器模式：响应悬浮窗显示通知
+auto handle_floating_window_shown(core::AppState& state) -> void;
+
+// 虚拟显示器模式：若当前光标留在虚拟屏上，则按相对位置瞬移回物理展示屏
+auto return_cursor_to_viewing_monitor(core::AppState& state) -> void;
+
 // 处理窗口事件
 auto handle_window_event(core::AppState& state, DWORD event, HWND hwnd) -> void;
 

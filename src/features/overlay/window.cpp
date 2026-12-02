@@ -167,10 +167,30 @@ auto set_overlay_window_size(core::AppState& state, int game_width, int game_hei
   SetWindowPos(overlay_state.window.overlay_hwnd, nullptr, left, top, width, height,
                SWP_NOZORDER | SWP_NOACTIVATE);
 
-  if (overlay_state.window.target_window) {
+  // 虚拟屏模式下游戏窗口不在物理屏上，无需把它压到 overlay 后方。
+  if (overlay_state.mode == OverlayMode::MoveWindow && overlay_state.window.target_window) {
     SetWindowPos(overlay_state.window.target_window, overlay_state.window.overlay_hwnd, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE);
   }
+}
+
+auto configure_overlay_window_mode(core::AppState& state) -> void {
+  auto& overlay_state = *state.overlay;
+  HWND hwnd = overlay_state.window.overlay_hwnd;
+  if (!hwnd || !IsWindow(hwnd)) {
+    return;
+  }
+
+  LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  if (overlay_state.mode == OverlayMode::VirtualDisplay) {
+    // 虚拟屏模式下允许 overlay 接收点击，用于在游戏失焦时点击画面切入游戏。
+    ex_style &= ~WS_EX_TRANSPARENT;
+  } else {
+    ex_style |= WS_EX_TRANSPARENT;
+  }
+  SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
+  SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
 auto destroy_overlay_window(core::AppState& state) -> void {
@@ -186,6 +206,11 @@ auto show_overlay_window_first_time(core::AppState& state) -> std::expected<void
 
   // 显示叠加层窗口
   ShowWindow(overlay_state.window.overlay_hwnd, SW_SHOWNA);
+
+  if (overlay_state.mode == OverlayMode::VirtualDisplay) {
+    // 虚拟屏模式下游戏常驻在虚拟屏，不需要把目标窗口设为透明分层窗口。
+    return {};
+  }
 
   // 添加分层窗口样式到目标窗口
   LONG exStyle = GetWindowLong(overlay_state.window.target_window, GWL_EXSTYLE);
@@ -204,11 +229,13 @@ auto show_overlay_window_first_time(core::AppState& state) -> std::expected<void
 
 auto restore_game_window(core::AppState& state) -> void {
   auto& overlay_state = *state.overlay;
-  if (!overlay_state.window.target_window) return;
+  if (!overlay_state.window.target_window || !IsWindow(overlay_state.window.target_window)) return;
 
-  // 移除分层窗口样式
-  LONG ex_style = GetWindowLong(overlay_state.window.target_window, GWL_EXSTYLE);
-  SetWindowLong(overlay_state.window.target_window, GWL_EXSTYLE, ex_style & ~WS_EX_LAYERED);
+  if (overlay_state.mode == OverlayMode::MoveWindow) {
+    // 移除分层窗口样式
+    LONG ex_style = GetWindowLong(overlay_state.window.target_window, GWL_EXSTYLE);
+    SetWindowLong(overlay_state.window.target_window, GWL_EXSTYLE, ex_style & ~WS_EX_LAYERED);
+  }
 
   // 获取窗口尺寸
   auto dimensions_result = geometry::get_window_dimensions(overlay_state.window.target_window);

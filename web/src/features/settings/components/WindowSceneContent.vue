@@ -24,6 +24,8 @@ const store = useSettingsStore()
 const { appSettings, error, isInitialized } = storeToRefs(store)
 const {
   updateWindowMonitor,
+  updateWindowUseVirtualDisplayOverlay,
+  updateWindowVirtualDisplay,
   updateWindowTitle,
   updateWindowCenterLockCursor,
   updateWindowLayeredCaptureWorkaround,
@@ -99,6 +101,61 @@ const handleMonitorChange = async (value: string) => {
     await updateWindowMonitor(value === FOLLOW_FLOATING_WINDOW ? '' : value)
   } catch (error) {
     console.error('Failed to update target monitor:', error)
+  }
+}
+
+const selectedVirtualDisplay = computed(() => {
+  const path = appSettings.value.window.virtualDisplayDevicePath
+  if (!path) return ''
+  return (
+    monitors.value.find((monitor) => monitor.devicePath.toLowerCase() === path.toLowerCase())
+      ?.devicePath || path
+  )
+})
+const selectedVirtualDisplayMissing = computed(
+  () =>
+    monitorsLoaded.value &&
+    !!appSettings.value.window.virtualDisplayDevicePath &&
+    !monitors.value.some(
+      (monitor) =>
+        monitor.devicePath.toLowerCase() ===
+        appSettings.value.window.virtualDisplayDevicePath.toLowerCase()
+    )
+)
+const selectedVirtualDisplaySameAsTarget = computed(
+  () =>
+    !!appSettings.value.window.virtualDisplayDevicePath &&
+    !!appSettings.value.window.monitorDevicePath &&
+    appSettings.value.window.virtualDisplayDevicePath.toLowerCase() ===
+      appSettings.value.window.monitorDevicePath.toLowerCase()
+)
+const selectedVirtualDisplayLabel = computed(() => {
+  if (!selectedVirtualDisplay.value) {
+    return t('settings.function.windowControl.virtualDisplay.placeholder')
+  }
+  const index = monitors.value.findIndex(
+    (monitor) => monitor.devicePath.toLowerCase() === selectedVirtualDisplay.value.toLowerCase()
+  )
+  const monitor = monitors.value[index]
+  if (monitor) return monitorLabel(monitor, index)
+  return t(
+    selectedVirtualDisplayMissing.value
+      ? 'settings.function.windowControl.monitor.disconnected'
+      : 'settings.function.windowControl.monitor.selected'
+  )
+})
+const handleVirtualDisplayOverlayToggle = async (enabled: boolean) => {
+  try {
+    await updateWindowUseVirtualDisplayOverlay(enabled)
+  } catch (error) {
+    console.error('Failed to update virtual display overlay mode:', error)
+  }
+}
+const handleVirtualDisplayChange = async (value: string) => {
+  try {
+    await updateWindowVirtualDisplay(value)
+  } catch (error) {
+    console.error('Failed to update virtual display:', error)
   }
 }
 
@@ -285,6 +342,75 @@ const handleResetSettings = async () => {
                   {{ t('settings.function.windowControl.monitor.floating') }}
                 </SelectItem>
                 <SelectItem v-if="selectedMonitorMissing" :value="selectedMonitor" disabled>
+                  {{ t('settings.function.windowControl.monitor.disconnected') }}
+                </SelectItem>
+                <SelectItem
+                  v-for="(monitor, index) in monitors"
+                  :key="monitor.devicePath"
+                  :value="monitor.devicePath"
+                >
+                  {{ monitorLabel(monitor, index) }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </ItemActions>
+        </Item>
+
+        <Item variant="surface" size="sm">
+          <ItemContent>
+            <ItemTitle>
+              {{ t('settings.function.windowControl.virtualDisplayOverlay.label') }}
+            </ItemTitle>
+            <ItemDescription>
+              {{ t('settings.function.windowControl.virtualDisplayOverlay.description') }}
+            </ItemDescription>
+          </ItemContent>
+          <ItemActions>
+            <Switch
+              :model-value="appSettings.window.useVirtualDisplayOverlay"
+              @update:model-value="(value) => handleVirtualDisplayOverlayToggle(Boolean(value))"
+            />
+          </ItemActions>
+        </Item>
+
+        <Item v-if="appSettings.window.useVirtualDisplayOverlay" variant="surface" size="sm">
+          <ItemContent>
+            <ItemTitle>
+              {{ t('settings.function.windowControl.virtualDisplay.label') }}
+            </ItemTitle>
+            <ItemDescription>
+              {{ t('settings.function.windowControl.virtualDisplay.description') }}
+            </ItemDescription>
+            <p
+              v-if="selectedVirtualDisplaySameAsTarget"
+              class="text-sm text-destructive"
+              role="alert"
+            >
+              {{ t('settings.function.windowControl.virtualDisplay.sameAsTarget') }}
+            </p>
+          </ItemContent>
+          <ItemActions>
+            <Select
+              :model-value="selectedVirtualDisplay"
+              @update:model-value="(value) => handleVirtualDisplayChange(String(value))"
+              @update:open="
+                (open) => {
+                  if (open) void loadMonitors()
+                }
+              "
+            >
+              <SelectTrigger
+                class="w-64"
+                :aria-label="t('settings.function.windowControl.virtualDisplay.label')"
+              >
+                <SelectValue>{{ selectedVirtualDisplayLabel }}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem
+                  v-if="selectedVirtualDisplayMissing"
+                  :value="selectedVirtualDisplay"
+                  disabled
+                >
                   {{ t('settings.function.windowControl.monitor.disconnected') }}
                 </SelectItem>
                 <SelectItem

@@ -6,6 +6,7 @@
 #include "vendor/windows.hpp"
 #include "vendor/windows/d3d11.hpp"
 
+#include "utils/display/display.hpp"
 #include "utils/graphics/capture.hpp"
 #include "utils/graphics/d3d.hpp"
 
@@ -19,8 +20,64 @@ constexpr UINT WM_CANCEL_OVERLAY_CLEANUP = WM_USER + 4;
 constexpr UINT WM_IMMEDIATE_OVERLAY_CLEANUP = WM_USER + 5;
 constexpr UINT WM_TARGET_WINDOW_DESTROYED = WM_USER + 6;
 constexpr UINT WM_APPLY_CAPTURE_SIZE = WM_USER + 7;
+constexpr UINT WM_FLOATING_WINDOW_SHOWN = WM_USER + 8;
 
 constexpr UINT_PTR OVERLAY_CLEANUP_TIMER_ID = 1;
+
+enum class OverlayMode {
+  MoveWindow,
+  VirtualDisplay,
+};
+
+enum class VirtualCursorState {
+  Inactive,
+  InGameOnVirtual,
+  OnFloatingWindow,
+};
+
+struct VirtualDisplayState {
+  std::string device_path;
+  utils::display::MonitorInfo monitor_info{};
+  std::optional<utils::display::DisplayModeSnapshot> saved_mode;
+  VirtualCursorState cursor_state = VirtualCursorState::Inactive;
+  // 供渲染线程无锁判断是否应绘制自绘光标（仅 InGameOnVirtual 时为 true）。
+  std::atomic<bool> draw_cursor = false;
+  double last_relative_x = 0.5;
+  double last_relative_y = 0.5;
+  std::optional<int> saved_cursor_speed;
+  int applied_cursor_speed = 0;
+  SIZE last_cursor_speed_src_size{};
+  SIZE last_cursor_speed_dest_size{};
+  // 120Hz 轮询记录的上次光标观测态，仅在状态/位置变化时触发独立重绘。
+  bool last_observed_cursor_visible = false;
+  HCURSOR last_observed_cursor_handle = nullptr;
+  POINT last_observed_cursor_pos{};
+};
+
+enum class CursorTextureType {
+  Color,
+  MaskedColor,
+  Monochrome,
+};
+
+struct CursorTextureEntry {
+  POINT hotspot{};
+  SIZE size{};
+  wil::com_ptr<ID3D11ShaderResourceView> srv;
+  CursorTextureType type = CursorTextureType::Color;
+};
+
+struct CursorRenderState {
+  std::unordered_map<HCURSOR, CursorTextureEntry> cache;
+  wil::com_ptr<ID3D11Buffer> vertex_buffer;
+  wil::com_ptr<ID3D11Buffer> constant_buffer;
+  wil::com_ptr<ID3D11SamplerState> point_sampler;
+  wil::com_ptr<ID3D11PixelShader> color_ps;
+  wil::com_ptr<ID3D11PixelShader> masked_ps;
+  wil::com_ptr<ID3D11PixelShader> monochrome_ps;
+  float sdr_white_scale = 1.0f;
+  bool initialized = false;
+};
 
 // 顶点结构体
 struct Vertex {
@@ -55,6 +112,15 @@ struct RenderingState {
   utils::graphics::d3d::ShaderResources shader_resources;
   wil::com_ptr<ID3D11Texture2D> frame_texture;
   wil::com_ptr<ID3D11ShaderResourceView> capture_srv;
+  ID3D11Texture2D* capture_srv_source = nullptr;
+  // 虚拟屏模式下缓存已缩放到展示屏尺寸且不含光标的画面，供 120Hz 光标重绘与 XOR 底图读取。
+  wil::com_ptr<ID3D11Texture2D> scene_texture;
+  wil::com_ptr<ID3D11RenderTargetView> scene_rtv;
+  wil::com_ptr<ID3D11ShaderResourceView> scene_srv;
+  SIZE scene_size{};
+  bool has_scene_frame = false;
+  CursorRenderState cursor;
+  std::mutex render_mutex;
   HANDLE frame_latency_object = nullptr;
   std::atomic<bool> resources_busy = false;  // 标记渲染资源是否正忙（如尺寸调整等）
 
