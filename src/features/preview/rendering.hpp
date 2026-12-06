@@ -2,7 +2,6 @@
 
 #include "vendor/std.hpp"
 
-#include "vendor/wil.hpp"
 #include "vendor/windows.hpp"
 #include "vendor/windows/d3d11.hpp"
 

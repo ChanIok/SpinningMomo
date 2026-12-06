@@ -12,7 +12,6 @@
 #include "features/overlay/overlay.hpp"
 #include "features/overlay/state.hpp"
 #include "features/preview/preview.hpp"
-#include "features/preview/state.hpp"
 #include "features/settings/state.hpp"
 #include "features/window_control/types.hpp"
 #include "features/window_control/window_control.hpp"
@@ -52,7 +51,7 @@ auto toggle_overlay(core::AppState& state) -> void {
     state.overlay->use_letterbox_mode = (state.letterbox && state.letterbox->enabled);
 
     // 预览窗与叠加层互斥，若预览窗运行则先关闭。
-    if (state.preview && state.preview->running.load(std::memory_order_acquire)) {
+    if (features::preview::is_running(state)) {
       features::preview::stop_preview(state);
       core::notifications::show_notification(state, state.i18n->texts["label.app_name"],
                                              state.i18n->texts["message.preview_overlay_conflict"]);

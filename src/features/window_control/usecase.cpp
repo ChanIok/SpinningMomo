@@ -16,7 +16,6 @@
 #include "features/overlay/overlay.hpp"
 #include "features/overlay/state.hpp"
 #include "features/preview/preview.hpp"
-#include "features/preview/state.hpp"
 #include "features/settings/menu.hpp"
 #include "features/settings/settings.hpp"
 #include "features/settings/state.hpp"
@@ -117,10 +116,7 @@ auto prepare_transform_actions(core::AppState& state, HWND target_window, int ta
 // 变换后的后续处理
 auto post_transform_actions(core::AppState& state, HWND target_window,
                             const utils::display::MonitorInfo& monitor_info) -> void {
-  if (state.preview->running.load(std::memory_order_acquire) &&
-      state.preview->target_window == target_window) {
-    features::preview::set_working_monitor(state, monitor_info);
-  }
+  features::preview::sync_working_monitor(state, target_window, monitor_info);
 
   features::overlay::finish_window_transform(state, target_window, monitor_info);
 

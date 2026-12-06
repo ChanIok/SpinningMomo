@@ -8,35 +8,26 @@
 
 namespace features::preview {
 
-// 预览窗口完整状态
+// 预览窗口完整状态（纯 POD）
 struct PreviewState {
-  // 窗口句柄
+  // 跨会话复用的窗口与图形宿主资源
   HWND hwnd = nullptr;
-  HWND target_window = nullptr;
-
-  // 窗口状态
   bool is_first_show = true;
+  WindowSizeState size;
+  DpiDependentSizes dpi_sizes;
+  RenderingResources rendering_resources;
+  CaptureState capture_state;
 
-  // 尺寸相关
-  features::preview::WindowSizeState size;
-  features::preview::DpiDependentSizes dpi_sizes;
-
-  // 交互状态
-  features::preview::InteractionState interaction;
-  features::preview::ViewportState viewport;
-
-  // 渲染状态
+  // 单次运行会话态
   std::atomic<bool> running = false;
   bool enable_hdr = false;
-  features::preview::RenderingResources rendering_resources;
+  HWND target_window = nullptr;
+  InteractionState interaction;
 
-  // 捕获状态
-  features::preview::CaptureState capture_state;
-
-  // 游戏窗口缓存信息
+  // 视口与屏幕几何（UI 线程与 WGC 回调线程共享，由 viewport_mutex 保护）
+  std::mutex viewport_mutex;
+  ViewportState viewport;
   RECT game_window_rect{};
-
-  // 当前预览会话的基准屏幕，在启动或显式调整游戏窗口时更新。
   RECT screen_rect{};
   bool has_screen_rect = false;
 };

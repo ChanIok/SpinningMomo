@@ -19,6 +19,20 @@ constexpr wchar_t PREVIEW_WINDOW_CLASS[] = L"SpinningMomoPreviewWindowClass";
 constexpr UINT WM_PREVIEW_CAPTURE_SIZE_CHANGED = WM_USER + 1;
 constexpr UINT WM_PREVIEW_CAPTURE_FAILED = WM_USER + 2;
 
+// 定时器 ID 常量
+constexpr UINT_PTR TIMER_ID_TASKBAR_REDRAW = 1;
+constexpr UINT_PTR TIMER_ID_PREVIEW_CLEANUP = 2;
+constexpr UINT_PTR TIMER_ID_VIEWPORT_DRAG = 3;
+constexpr UINT_PTR TIMER_ID_CAPTURE_RESIZE = 4;
+
+// 定时延迟（毫秒）
+constexpr UINT TASKBAR_REDRAW_DELAY_MS = 200;
+constexpr UINT CAPTURE_RESIZE_DELAY_MS = 400;
+constexpr UINT PREVIEW_CLEANUP_DELAY_MS = 3000;
+
+// 视口框由 4 条边组成，每条边 2 个三角形（6 个顶点）
+constexpr size_t VIEWPORT_VERTEX_COUNT = 24;
+
 // 顶点结构体
 struct Vertex {
   float x, y;
@@ -35,7 +49,7 @@ struct ViewportVertex {
   } color;
 };
 
-// 视口状态
+// 视口状态（由 viewport_mutex 保护跨线程读写）
 struct ViewportState {
   RECT viewport_rect{};
   RECT visible_game_area{};
@@ -43,18 +57,7 @@ struct ViewportState {
   bool game_window_fully_visible = false;
 };
 
-// 定时器 ID 常量
-constexpr UINT_PTR TIMER_ID_TASKBAR_REDRAW = 1;
-constexpr UINT_PTR TIMER_ID_PREVIEW_CLEANUP = 2;
-constexpr UINT_PTR TIMER_ID_VIEWPORT_DRAG = 3;
-constexpr UINT_PTR TIMER_ID_CAPTURE_RESIZE = 4;
-
-// 任务栏重绘延迟时间（毫秒）
-constexpr UINT TASKBAR_REDRAW_DELAY_MS = 200;
-// 窗口尺寸稳定后再重建帧池。
-constexpr UINT CAPTURE_RESIZE_DELAY_MS = 400;
-
-// 交互状态
+// 交互状态（仅 UI 线程访问）
 struct InteractionState {
   bool is_dragging = false;
   bool viewport_dragging = false;
@@ -68,30 +71,19 @@ struct InteractionState {
   bool taskbar_redraw_suppressed = false;
 };
 
-// DPI相关尺寸
+// DPI 相关尺寸（纯 POD，由 window 模块更新）
 struct DpiDependentSizes {
-  static constexpr int BASE_TITLE_HEIGHT = 24;
-  static constexpr int BASE_FONT_SIZE = 12;
+  static constexpr int BASE_DRAG_BAR_HEIGHT = 24;  // 顶部隐形拖拽热区基准高度
   static constexpr int BASE_BORDER_WIDTH = 8;
   static constexpr int BASE_VIEWPORT_LINE_WIDTH = 3;  // 视口框线宽基准值 (3dp)
 
   UINT dpi = 96;
-  int title_height = BASE_TITLE_HEIGHT;
-  int font_size = BASE_FONT_SIZE;
+  int drag_bar_height = BASE_DRAG_BAR_HEIGHT;
   int border_width = BASE_BORDER_WIDTH;
   int viewport_line_width = BASE_VIEWPORT_LINE_WIDTH;
-
-  inline auto update_dpi_scaling(UINT new_dpi) -> void {
-    dpi = new_dpi;
-    const double scale = static_cast<double>(new_dpi) / 96.0;
-    title_height = static_cast<int>(BASE_TITLE_HEIGHT * scale);
-    font_size = static_cast<int>(BASE_FONT_SIZE * scale);
-    border_width = static_cast<int>(BASE_BORDER_WIDTH * scale);
-    viewport_line_width = static_cast<int>(BASE_VIEWPORT_LINE_WIDTH * scale);
-  }
 };
 
-// 窗口尺寸状态
+// 窗口尺寸状态（仅 UI 线程访问）
 struct WindowSizeState {
   int window_width = 0;
   int window_height = 0;
@@ -101,11 +93,11 @@ struct WindowSizeState {
   int max_ideal_size = 0;
 };
 
-// 渲染相关资源
+// 渲染相关资源（跨线程访问由 render_mutex 序列化）
 struct RenderingResources {
+  std::mutex render_mutex;
   std::atomic<bool> initialized = false;
-  std::atomic<bool> resources_busy = false;
-  // WM_SIZE 同步重入启动流程时，将调整失败原因交回调用方。
+  // WM_SIZE 同步重入启动流程时，将调整失败原因交回调用方（仅 UI 线程读写）。
   std::optional<std::string> resize_error;
   utils::graphics::d3d::D3DContext d3d_context;
   utils::graphics::d3d::ShaderResources basic_shaders;

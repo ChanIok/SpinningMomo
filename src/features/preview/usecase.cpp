@@ -11,7 +11,6 @@
 #include "features/overlay/overlay.hpp"
 #include "features/overlay/state.hpp"
 #include "features/preview/preview.hpp"
-#include "features/preview/state.hpp"
 #include "features/settings/state.hpp"
 #include "features/window_control/window_control.hpp"
 #include "utils/logger/logger.hpp"
@@ -21,9 +20,7 @@ namespace features::preview {
 
 // 切换预览功能
 auto toggle_preview(core::AppState& state) -> void {
-  bool is_running = state.preview && state.preview->running.load(std::memory_order_acquire);
-
-  if (!is_running) {
+  if (!features::preview::is_running(state)) {
     if (features::adb_mode::session::is_connected(state)) {
       core::notifications::show_notification(state, state.i18n->texts["label.app_name"],
                                              state.i18n->texts["message.adb_feature_unavailable"]);

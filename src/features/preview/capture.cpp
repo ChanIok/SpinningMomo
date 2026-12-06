@@ -21,6 +21,8 @@
 
 namespace features::preview::capture {
 
+namespace {
+
 auto pack_extent(int width, int height) -> std::uint64_t {
   // 将尺寸编码进窗口消息，避免为一次尺寸通知分配额外对象。
   return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(width)) << 32) |
@@ -118,6 +120,8 @@ auto cancel_pending_resize(core::AppState& state) -> void {
   capture.pending_height = 0;
   capture.resize_due = {};
 }
+
+}  // namespace
 
 auto initialize_capture(core::AppState& state, HWND target_window, int width, int height)
     -> std::expected<void, std::string> {

@@ -3,138 +3,112 @@
 #include "vendor/std.hpp"
 
 #include "vendor/windows.hpp"
-#include "vendor/windows/dwmapi.hpp"
 #include "vendor/windows/windowsx.hpp"
 
 #include "core/state/app_state.hpp"
-#include "features/preview/capture.hpp"
-#include "features/preview/preview.hpp"
-#include "features/preview/rendering.hpp"
 #include "features/preview/state.hpp"
 #include "features/preview/types.hpp"
-#include "features/preview/window.hpp"
-#include "ui/floating_window/floating_window.hpp"
+#include "features/preview/viewport.hpp"
 #include "utils/display/display_geometry.hpp"
 #include "utils/logger/logger.hpp"
 #include "utils/throttle/throttle.hpp"
 
 namespace features::preview::interaction {
 
-// ==================== 任务栏重绘控制 ====================
+namespace {
+
+constexpr UINT kTaskbarMessageTimeoutMs = 100;
 
 auto suppress_taskbar_redraw(core::AppState& state) -> void {
   if (state.preview->interaction.taskbar_redraw_suppressed) {
-    return;  // 已经禁止了，无需重复操作
+    return;
   }
 
-  HWND taskbar = FindWindow(L"Shell_TrayWnd", nullptr);
+  HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
   if (taskbar) {
-    SendMessage(taskbar, WM_SETREDRAW, FALSE, 0);
-    state.preview->interaction.taskbar_redraw_suppressed = true;
-    Logger().debug("Taskbar redraw suppressed");
+    // 对外部进程窗口发消息必须带超时，防止 Explorer 无响应时卡死主 UI 线程。
+    DWORD_PTR ignored = 0;
+    if (SendMessageTimeoutW(taskbar, WM_SETREDRAW, FALSE, 0, SMTO_ABORTIFHUNG,
+                            kTaskbarMessageTimeoutMs, &ignored) != 0) {
+      state.preview->interaction.taskbar_redraw_suppressed = true;
+      Logger().debug("Taskbar redraw suppressed");
+    }
   }
 }
 
 auto restore_taskbar_redraw(core::AppState& state) -> void {
   if (!state.preview->interaction.taskbar_redraw_suppressed) {
-    return;  // 未禁止，无需恢复
+    return;
   }
 
-  HWND taskbar = FindWindow(L"Shell_TrayWnd", nullptr);
+  state.preview->interaction.taskbar_redraw_suppressed = false;
+
+  HWND taskbar = FindWindowW(L"Shell_TrayWnd", nullptr);
   if (taskbar) {
-    SendMessage(taskbar, WM_SETREDRAW, TRUE, 0);
+    DWORD_PTR ignored = 0;
+    SendMessageTimeoutW(taskbar, WM_SETREDRAW, TRUE, 0, SMTO_ABORTIFHUNG, kTaskbarMessageTimeoutMs,
+                        &ignored);
     RedrawWindow(taskbar, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
-    state.preview->interaction.taskbar_redraw_suppressed = false;
     Logger().debug("Taskbar redraw restored");
   }
 }
 
-auto cancel_interaction(core::AppState& state) -> void {
-  auto& preview = *state.preview;
-  preview.interaction.is_dragging = false;
-  preview.interaction.viewport_dragging = false;
-  KillTimer(preview.hwnd, features::preview::TIMER_ID_VIEWPORT_DRAG);
-  KillTimer(preview.hwnd, features::preview::TIMER_ID_TASKBAR_REDRAW);
-  if (preview.interaction.move_throttle) {
-    utils::throttle::reset(*preview.interaction.move_throttle);
-  }
-  if (GetCapture() == preview.hwnd) {
-    ReleaseCapture();
-  }
-  restore_taskbar_redraw(state);
-}
-
-// ==================== 辅助函数实现 ====================
-
-auto is_point_in_title_bar(const core::AppState& state, POINT pt) -> bool {
-  return pt.y < state.preview->dpi_sizes.title_height;
-}
-
-auto is_point_in_viewport(const core::AppState& state, POINT pt) -> bool {
-  return (pt.x >= state.preview->viewport.viewport_rect.left &&
-          pt.x <= state.preview->viewport.viewport_rect.right &&
-          pt.y >= state.preview->viewport.viewport_rect.top &&
-          pt.y <= state.preview->viewport.viewport_rect.bottom);
+auto is_point_in_drag_bar(const core::AppState& state, POINT pt) -> bool {
+  return pt.y < state.preview->dpi_sizes.drag_bar_height;
 }
 
 auto get_border_hit_test(const core::AppState& state, HWND hwnd, POINT pt) -> LRESULT {
-  RECT rc;
+  RECT rc{};
   GetClientRect(hwnd, &rc);
 
-  int borderWidth = state.preview->dpi_sizes.border_width;
+  const int border_width = state.preview->dpi_sizes.border_width;
 
-  if (pt.x <= borderWidth) {
-    if (pt.y <= borderWidth) return HTTOPLEFT;
-    if (pt.y >= rc.bottom - borderWidth) return HTBOTTOMLEFT;
+  if (pt.x <= border_width) {
+    if (pt.y <= border_width) return HTTOPLEFT;
+    if (pt.y >= rc.bottom - border_width) return HTBOTTOMLEFT;
     return HTLEFT;
   }
-  if (pt.x >= rc.right - borderWidth) {
-    if (pt.y <= borderWidth) return HTTOPRIGHT;
-    if (pt.y >= rc.bottom - borderWidth) return HTBOTTOMRIGHT;
+  if (pt.x >= rc.right - border_width) {
+    if (pt.y <= border_width) return HTTOPRIGHT;
+    if (pt.y >= rc.bottom - border_width) return HTBOTTOMRIGHT;
     return HTRIGHT;
   }
-  if (pt.y <= borderWidth) return HTTOP;
-  if (pt.y >= rc.bottom - borderWidth) return HTBOTTOM;
+  if (pt.y <= border_width) return HTTOP;
+  if (pt.y >= rc.bottom - border_width) return HTBOTTOM;
 
   return HTCLIENT;
 }
 
 auto move_game_window_to_position(core::AppState& state, float relative_x, float relative_y)
     -> void {
-  if (!state.preview->target_window) return;
+  HWND target_window = state.preview->target_window;
+  if (!target_window) {
+    return;
+  }
 
-  Logger().debug("move_game_window_to_position: relative_x: {}, relative_y: {}", relative_x,
-                 relative_y);
-
-  if (!state.preview->has_screen_rect) {
+  auto move_context = viewport::get_move_context(state);
+  if (!move_context) {
     Logger().error("Preview screen rect is not initialized");
     return;
   }
 
-  const auto& screen_rect = state.preview->screen_rect;
-
-  // 获取游戏窗口尺寸
-  const int game_width =
-      state.preview->game_window_rect.right - state.preview->game_window_rect.left;
+  const int game_width = move_context->game_window_rect.right - move_context->game_window_rect.left;
   const int game_height =
-      state.preview->game_window_rect.bottom - state.preview->game_window_rect.top;
+      move_context->game_window_rect.bottom - move_context->game_window_rect.top;
 
-  auto newPos = utils::display_geometry::calculate_window_position_for_viewport(
-      screen_rect, game_width, game_height, relative_x, relative_y);
+  const POINT new_pos = utils::display_geometry::calculate_window_position_for_viewport(
+      move_context->screen_rect, game_width, game_height, relative_x, relative_y);
 
-  // 跳过重复位置
-  if (auto& lastPos = state.preview->interaction.last_game_window_pos;
-      lastPos && lastPos->x == newPos.x && lastPos->y == newPos.y) {
+  if (auto& last_pos = state.preview->interaction.last_game_window_pos;
+      last_pos && last_pos->x == new_pos.x && last_pos->y == new_pos.y) {
     return;
   }
 
-  // 移动游戏窗口
-  state.preview->interaction.last_game_window_pos = newPos;
-  SetWindowPos(state.preview->target_window, nullptr, newPos.x, newPos.y, 0, 0,
+  state.preview->interaction.last_game_window_pos = new_pos;
+  SetWindowPos(target_window, nullptr, new_pos.x, new_pos.y, 0, 0,
                SWP_NOSIZE | SWP_NOZORDER | SWP_NOREDRAW | SWP_NOCOPYBITS | SWP_NOSENDCHANGING);
 }
 
-// 窗口拖拽实现
 auto start_window_drag(core::AppState& state, HWND hwnd, POINT pt) -> void {
   state.preview->interaction.is_dragging = true;
   state.preview->interaction.drag_start = pt;
@@ -142,87 +116,89 @@ auto start_window_drag(core::AppState& state, HWND hwnd, POINT pt) -> void {
 }
 
 auto update_window_drag(core::AppState& state, HWND hwnd, POINT pt) -> void {
-  if (!state.preview->interaction.is_dragging) return;
+  if (!state.preview->interaction.is_dragging) {
+    return;
+  }
 
-  RECT rect;
+  RECT rect{};
   GetWindowRect(hwnd, &rect);
-  int deltaX = pt.x - state.preview->interaction.drag_start.x;
-  int deltaY = pt.y - state.preview->interaction.drag_start.y;
+  const int delta_x = pt.x - state.preview->interaction.drag_start.x;
+  const int delta_y = pt.y - state.preview->interaction.drag_start.y;
 
-  SetWindowPos(hwnd, nullptr, rect.left + deltaX, rect.top + deltaY, 0, 0,
+  SetWindowPos(hwnd, nullptr, rect.left + delta_x, rect.top + delta_y, 0, 0,
                SWP_NOSIZE | SWP_NOZORDER);
 }
 
 auto end_window_drag(core::AppState& state, HWND hwnd) -> void {
   state.preview->interaction.is_dragging = false;
-  ReleaseCapture();
+  if (GetCapture() == hwnd) {
+    ReleaseCapture();
+  }
 }
 
-// 视口拖拽实现
-auto start_viewport_drag(core::AppState& state, HWND hwnd, POINT pt) -> bool {
+auto start_viewport_drag(core::AppState& state, HWND hwnd) -> bool {
   // 游戏需要保持激活，后台预览窗可能收不到窗外的松开消息，因此只在拖拽期间检查按键。
-  if (SetTimer(hwnd, features::preview::TIMER_ID_VIEWPORT_DRAG, 30, nullptr) == 0) {
+  if (SetTimer(hwnd, TIMER_ID_VIEWPORT_DRAG, 30, nullptr) == 0) {
     Logger().error("Failed to start preview drag button tracking");
     return false;
   }
-  state.preview->interaction.viewport_dragging = true;
 
-  // 重置位置缓存，确保首次移动不会被跳过
-  state.preview->interaction.last_game_window_pos.reset();
+  auto& interaction = state.preview->interaction;
+  interaction.viewport_dragging = true;
+  interaction.last_game_window_pos.reset();
 
-  // 初始化/重置节流器 (约60fps)
-  if (!state.preview->interaction.move_throttle) {
-    state.preview->interaction.move_throttle =
+  if (!interaction.move_throttle) {
+    interaction.move_throttle =
         utils::throttle::create<float, float>(std::chrono::milliseconds(16));
   } else {
-    utils::throttle::reset(*state.preview->interaction.move_throttle);
+    utils::throttle::reset(*interaction.move_throttle);
   }
 
-  // 取消之前的延迟重绘定时器（如果存在）
-  KillTimer(hwnd, features::preview::TIMER_ID_TASKBAR_REDRAW);
-
-  // 禁止任务栏重绘
+  KillTimer(hwnd, TIMER_ID_TASKBAR_REDRAW);
   suppress_taskbar_redraw(state);
-
   SetCapture(hwnd);
   return true;
 }
 
 auto update_viewport_drag(core::AppState& state, HWND hwnd, POINT pt) -> void {
-  if (!state.preview->interaction.viewport_dragging) return;
+  if (!state.preview->interaction.viewport_dragging) {
+    return;
+  }
 
-  RECT clientRect;
-  GetClientRect(hwnd, &clientRect);
-  float previewWidth = static_cast<float>(clientRect.right - clientRect.left);
-  float previewHeight = static_cast<float>(clientRect.bottom - clientRect.top);
+  RECT client_rect{};
+  GetClientRect(hwnd, &client_rect);
+  const float preview_width = static_cast<float>(client_rect.right - client_rect.left);
+  const float preview_height = static_cast<float>(client_rect.bottom - client_rect.top);
+  if (preview_width <= 0.0f || preview_height <= 0.0f) {
+    return;
+  }
 
-  // 计算新的相对位置
-  float relativeX = static_cast<float>(pt.x) / previewWidth;
-  float relativeY = static_cast<float>(pt.y) / previewHeight;
+  const float relative_x = static_cast<float>(pt.x) / preview_width;
+  const float relative_y = static_cast<float>(pt.y) / preview_height;
 
-  // 使用节流机制移动窗口
   utils::throttle::call(
       *state.preview->interaction.move_throttle,
-      [&state](float x, float y) { move_game_window_to_position(state, x, y); }, relativeX,
-      relativeY);
+      [&state](float x, float y) { move_game_window_to_position(state, x, y); }, relative_x,
+      relative_y);
 }
 
 auto end_viewport_drag(core::AppState& state, HWND hwnd) -> void {
-  state.preview->interaction.viewport_dragging = false;
-  KillTimer(hwnd, features::preview::TIMER_ID_VIEWPORT_DRAG);
+  auto& interaction = state.preview->interaction;
+  interaction.viewport_dragging = false;
+  KillTimer(hwnd, TIMER_ID_VIEWPORT_DRAG);
 
-  // 确保最后一次移动被执行
-  utils::throttle::flush(*state.preview->interaction.move_throttle,
-                         [&state](float x, float y) { move_game_window_to_position(state, x, y); });
+  if (interaction.move_throttle) {
+    utils::throttle::flush(*interaction.move_throttle, [&state](float x, float y) {
+      move_game_window_to_position(state, x, y);
+    });
+  }
 
   if (GetCapture() == hwnd) {
     ReleaseCapture();
   }
 
-  // 启动延迟定时器恢复任务栏重绘
-  if (state.preview->interaction.taskbar_redraw_suppressed) {
-    if (SetTimer(hwnd, features::preview::TIMER_ID_TASKBAR_REDRAW,
-                 features::preview::TASKBAR_REDRAW_DELAY_MS, nullptr) == 0) {
+  if (interaction.taskbar_redraw_suppressed) {
+    if (SetTimer(hwnd, TIMER_ID_TASKBAR_REDRAW, TASKBAR_REDRAW_DELAY_MS, nullptr) == 0) {
       restore_taskbar_redraw(state);
     }
   }
@@ -241,43 +217,35 @@ auto handle_mouse_move(core::AppState& state, HWND hwnd, WPARAM wParam, LPARAM l
   return 0;
 }
 
-auto handle_left_button_down(core::AppState& state, HWND hwnd, WPARAM wParam, LPARAM lParam)
-    -> LRESULT {
-  POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+auto handle_left_button_down(core::AppState& state, HWND hwnd, LPARAM lParam) -> LRESULT {
+  const POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
 
-  // 检查是否点击在标题栏
-  if (is_point_in_title_bar(state, pt)) {
+  // 顶部隐形拖拽热区或游戏窗口完全可见时，拖拽整个预览窗口
+  if (is_point_in_drag_bar(state, pt) || viewport::is_game_window_fully_visible(state)) {
     start_window_drag(state, hwnd, pt);
     return 0;
   }
 
-  // 如果游戏窗口完全可见，整个预览窗口都可以拖拽
-  if (state.preview->viewport.game_window_fully_visible) {
-    start_window_drag(state, hwnd, pt);
+  if (!start_viewport_drag(state, hwnd)) {
     return 0;
   }
 
-  // 先开始视口拖拽（设置任务栏保护和位置缓存）
-  if (!start_viewport_drag(state, hwnd, pt)) return 0;
-
-  // 检查是否点击在视口外，如果是则立即移动游戏窗口到点击位置
-  if (!is_point_in_viewport(state, pt)) {
-    RECT clientRect;
-    GetClientRect(hwnd, &clientRect);
-    float previewWidth = static_cast<float>(clientRect.right - clientRect.left);
-    float previewHeight = static_cast<float>(clientRect.bottom - clientRect.top);
-
-    float relativeX = static_cast<float>(pt.x) / previewWidth;
-    float relativeY = static_cast<float>(pt.y) / previewHeight;
-
-    move_game_window_to_position(state, relativeX, relativeY);
+  // 点击在视口框外时立即将游戏窗口移动到点击位置
+  if (!viewport::is_point_in_viewport(state, pt)) {
+    RECT client_rect{};
+    GetClientRect(hwnd, &client_rect);
+    const float preview_width = static_cast<float>(client_rect.right - client_rect.left);
+    const float preview_height = static_cast<float>(client_rect.bottom - client_rect.top);
+    if (preview_width > 0.0f && preview_height > 0.0f) {
+      move_game_window_to_position(state, static_cast<float>(pt.x) / preview_width,
+                                   static_cast<float>(pt.y) / preview_height);
+    }
   }
 
   return 0;
 }
 
-auto handle_left_button_up(core::AppState& state, HWND hwnd, WPARAM wParam, LPARAM lParam)
-    -> LRESULT {
+auto handle_left_button_up(core::AppState& state, HWND hwnd) -> LRESULT {
   if (state.preview->interaction.is_dragging) {
     end_window_drag(state, hwnd);
   } else if (state.preview->interaction.viewport_dragging) {
@@ -286,77 +254,73 @@ auto handle_left_button_up(core::AppState& state, HWND hwnd, WPARAM wParam, LPAR
   return 0;
 }
 
-// 窗口缩放实现
 auto handle_window_scaling(core::AppState& state, HWND hwnd, int wheel_delta, POINT mouse_pos)
     -> void {
-  // 计算新的理想尺寸（每次改变10%）
-  int oldIdealSize = state.preview->size.ideal_size;
-  int newIdealSize = static_cast<int>(oldIdealSize * (1.0f + (wheel_delta > 0 ? 0.1f : -0.1f)));
-
-  // 限制在最小最大范围内
-  newIdealSize = std::clamp(newIdealSize, state.preview->size.min_ideal_size,
-                            state.preview->size.max_ideal_size);
-
-  if (newIdealSize != oldIdealSize) {
-    state.preview->size.ideal_size = newIdealSize;
-
-    // 根据宽高比计算实际窗口尺寸
-    int newWidth, newHeight;
-    if (state.preview->size.aspect_ratio >= 1.0f) {
-      newHeight = newIdealSize;
-      newWidth = static_cast<int>(newHeight / state.preview->size.aspect_ratio);
-    } else {
-      newWidth = newIdealSize;
-      newHeight = static_cast<int>(newWidth * state.preview->size.aspect_ratio);
-    }
-
-    // 获取当前窗口位置
-    RECT windowRect;
-    GetWindowRect(hwnd, &windowRect);
-
-    // 计算鼠标相对位置
-    RECT clientRect;
-    GetClientRect(hwnd, &clientRect);
-    float relativeX = static_cast<float>(mouse_pos.x) / (clientRect.right - clientRect.left);
-    float relativeY = static_cast<float>(mouse_pos.y) / (clientRect.bottom - clientRect.top);
-
-    // 计算新位置（保持鼠标指向的点不变）
-    int deltaWidth = newWidth - (windowRect.right - windowRect.left);
-    int deltaHeight = newHeight - (windowRect.bottom - windowRect.top);
-    int newX = windowRect.left - static_cast<int>(deltaWidth * relativeX);
-    int newY = windowRect.top - static_cast<int>(deltaHeight * relativeY);
-
-    // 更新窗口
-    SetWindowPos(hwnd, nullptr, newX, newY, newWidth, newHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+  auto& size = state.preview->size;
+  const int old_ideal_size = size.ideal_size;
+  int new_ideal_size = static_cast<int>(old_ideal_size * (1.0f + (wheel_delta > 0 ? 0.1f : -0.1f)));
+  new_ideal_size = std::clamp(new_ideal_size, size.min_ideal_size, size.max_ideal_size);
+  if (new_ideal_size == old_ideal_size) {
+    return;
   }
+
+  RECT client_rect{};
+  GetClientRect(hwnd, &client_rect);
+  const int client_width = client_rect.right - client_rect.left;
+  const int client_height = client_rect.bottom - client_rect.top;
+  if (client_width <= 0 || client_height <= 0) {
+    return;
+  }
+
+  size.ideal_size = new_ideal_size;
+
+  int new_width = 0;
+  int new_height = 0;
+  if (size.aspect_ratio >= 1.0f) {
+    new_height = new_ideal_size;
+    new_width = static_cast<int>(new_height / size.aspect_ratio);
+  } else {
+    new_width = new_ideal_size;
+    new_height = static_cast<int>(new_width * size.aspect_ratio);
+  }
+
+  RECT window_rect{};
+  GetWindowRect(hwnd, &window_rect);
+
+  // 以鼠标指向的点为锚点缩放窗口
+  const float relative_x = static_cast<float>(mouse_pos.x) / static_cast<float>(client_width);
+  const float relative_y = static_cast<float>(mouse_pos.y) / static_cast<float>(client_height);
+  const int delta_width = new_width - (window_rect.right - window_rect.left);
+  const int delta_height = new_height - (window_rect.bottom - window_rect.top);
+  const int new_x = window_rect.left - static_cast<int>(delta_width * relative_x);
+  const int new_y = window_rect.top - static_cast<int>(delta_height * relative_y);
+
+  SetWindowPos(hwnd, nullptr, new_x, new_y, new_width, new_height, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 auto handle_mouse_wheel(core::AppState& state, HWND hwnd, WPARAM wParam, LPARAM lParam) -> LRESULT {
-  // 检查鼠标是否在标题栏
   POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
   ScreenToClient(hwnd, &pt);
 
-  if (is_point_in_title_bar(state, pt)) {
-    return 0;  // 标题栏不处理缩放
+  if (is_point_in_drag_bar(state, pt)) {
+    return 0;
   }
 
-  int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-  handle_window_scaling(state, hwnd, delta, pt);
+  handle_window_scaling(state, hwnd, GET_WHEEL_DELTA_WPARAM(wParam), pt);
   return 0;
 }
 
-auto handle_sizing(core::AppState& state, HWND hwnd, WPARAM wParam, LPARAM lParam) -> LRESULT {
-  RECT* rect = (RECT*)lParam;
+auto handle_sizing(core::AppState& state, WPARAM wParam, LPARAM lParam) -> LRESULT {
+  auto* rect = reinterpret_cast<RECT*>(lParam);
   int width = rect->right - rect->left;
   int height = rect->bottom - rect->top;
+  const auto& size = state.preview->size;
 
-  // 根据拖动方向调整大小，保持宽高比
   switch (wParam) {
     case WMSZ_LEFT:
     case WMSZ_RIGHT:
-      // 调整宽度，相应调整高度
-      width = std::max(width, state.preview->size.min_ideal_size);
-      height = static_cast<int>(width * state.preview->size.aspect_ratio);
+      width = std::max(width, size.min_ideal_size);
+      height = static_cast<int>(width * size.aspect_ratio);
       if (wParam == WMSZ_LEFT) {
         rect->left = rect->right - width;
       } else {
@@ -367,9 +331,8 @@ auto handle_sizing(core::AppState& state, HWND hwnd, WPARAM wParam, LPARAM lPara
 
     case WMSZ_TOP:
     case WMSZ_BOTTOM:
-      // 调整高度，相应调整宽度
-      height = std::max(height, state.preview->size.min_ideal_size);
-      width = static_cast<int>(height / state.preview->size.aspect_ratio);
+      height = std::max(height, size.min_ideal_size);
+      width = static_cast<int>(height / size.aspect_ratio);
       if (wParam == WMSZ_TOP) {
         rect->top = rect->bottom - height;
       } else {
@@ -382,16 +345,13 @@ auto handle_sizing(core::AppState& state, HWND hwnd, WPARAM wParam, LPARAM lPara
     case WMSZ_TOPRIGHT:
     case WMSZ_BOTTOMLEFT:
     case WMSZ_BOTTOMRIGHT:
-      // 对角调整，以宽度为准
-      width = std::max(width, state.preview->size.min_ideal_size);
-      height = static_cast<int>(width * state.preview->size.aspect_ratio);
-
+      width = std::max(width, size.min_ideal_size);
+      height = static_cast<int>(width * size.aspect_ratio);
       if (wParam == WMSZ_TOPLEFT || wParam == WMSZ_BOTTOMLEFT) {
         rect->left = rect->right - width;
       } else {
         rect->right = rect->left + width;
       }
-
       if (wParam == WMSZ_TOPLEFT || wParam == WMSZ_TOPRIGHT) {
         rect->top = rect->bottom - height;
       } else {
@@ -400,126 +360,28 @@ auto handle_sizing(core::AppState& state, HWND hwnd, WPARAM wParam, LPARAM lPara
       break;
   }
 
-  // 更新理想尺寸
   state.preview->size.ideal_size = std::max(width, height);
   return TRUE;
 }
 
-auto handle_size(core::AppState& state, HWND hwnd, WPARAM wParam, LPARAM lParam) -> LRESULT {
-  if (!state.preview->rendering_resources.initialized.load(std::memory_order_acquire)) {
-    return 0;
-  }
-
-  if (wParam == SIZE_MINIMIZED) {
-    return 0;
-  }
-
-  RECT clientRect;
-  GetClientRect(hwnd, &clientRect);
-  int width = clientRect.right - clientRect.left;
-  int height = clientRect.bottom - clientRect.top;
-
-  if (width <= 0 || height <= 0) {
-    return 0;
-  }
-
-  // 更新理想尺寸
-  state.preview->size.ideal_size = std::max(width, height);
-  state.preview->size.window_width = width;
-  state.preview->size.window_height = height;
-
-  // 调整渲染系统大小
-  if (auto result = features::preview::rendering::resize_rendering(state, width, height); !result) {
-    Logger().error("Failed to resize preview rendering: {}", result.error());
-    if (state.preview->running.load(std::memory_order_acquire)) {
-      features::preview::fail_preview(state, result.error());
-    }
-  }
-
-  return 0;
-}
-
-auto handle_dpi_changed(core::AppState& state, HWND hwnd, WPARAM wParam, LPARAM lParam) -> LRESULT {
-  // 更新DPI
-  UINT newDpi = HIWORD(wParam);
-  state.preview->dpi_sizes.update_dpi_scaling(newDpi);
-
-  // 使用系统建议的新窗口位置
-  RECT* const prcNewWindow = (RECT*)lParam;
-  SetWindowPos(hwnd, nullptr, prcNewWindow->left, prcNewWindow->top,
-               prcNewWindow->right - prcNewWindow->left, prcNewWindow->bottom - prcNewWindow->top,
-               SWP_NOZORDER | SWP_NOACTIVATE);
-  return 0;
-}
-
-auto handle_nc_hit_test(core::AppState& state, HWND hwnd, WPARAM wParam, LPARAM lParam) -> LRESULT {
+auto handle_nc_hit_test(core::AppState& state, HWND hwnd, LPARAM lParam) -> LRESULT {
   POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
   ScreenToClient(hwnd, &pt);
 
-  // 检查标题栏区域
-  if (is_point_in_title_bar(state, pt)) {
+  // 顶部 24dp 隐形拖拽热区
+  if (is_point_in_drag_bar(state, pt)) {
     return HTCAPTION;
   }
 
-  // 检查边框区域
   return get_border_hit_test(state, hwnd, pt);
 }
 
-auto handle_paint(core::AppState& state, HWND hwnd) -> LRESULT {
-  PAINTSTRUCT ps{};
-  HDC hdc = BeginPaint(hwnd, &ps);
-  if (!hdc) {
-    return 0;
-  }
-
-  // 获取窗口客户区大小
-  RECT rc{};
-  GetClientRect(hwnd, &rc);
-
-  // 绘制标题栏背景
-  RECT titleRect = {0, 0, rc.right, state.preview->dpi_sizes.title_height};
-  HBRUSH titleBrush = CreateSolidBrush(RGB(240, 240, 240));
-  if (titleBrush) {
-    FillRect(hdc, &titleRect, titleBrush);
-    DeleteObject(titleBrush);
-  }
-
-  // 绘制标题文本
-  SetBkMode(hdc, TRANSPARENT);
-  SetTextColor(hdc, RGB(51, 51, 51));
-  HFONT hFont = CreateFont(-state.preview->dpi_sizes.font_size, 0, 0, 0, FW_NORMAL, FALSE, FALSE,
-                           FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                           CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, TEXT("Microsoft YaHei"));
-  titleRect.left += state.preview->dpi_sizes.font_size;
-  if (hFont) {
-    auto oldFont = static_cast<HFONT>(SelectObject(hdc, hFont));
-    DrawTextW(hdc, L"Preview", -1, &titleRect, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-    if (oldFont) {
-      SelectObject(hdc, oldFont);
-    }
-    DeleteObject(hFont);
-  } else {
-    DrawTextW(hdc, L"Preview", -1, &titleRect, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
-  }
-
-  // 绘制分隔线
-  RECT sepRect = {0, state.preview->dpi_sizes.title_height - 1, rc.right,
-                  state.preview->dpi_sizes.title_height};
-  HBRUSH sepBrush = CreateSolidBrush(RGB(229, 229, 229));
-  if (sepBrush) {
-    FillRect(hdc, &sepRect, sepBrush);
-    DeleteObject(sepBrush);
-  }
-
-  EndPaint(hwnd, &ps);
-  return 0;
-}
-
-auto handle_timer(core::AppState& state, HWND hwnd, WPARAM wParam) -> LRESULT {
-  if (wParam == features::preview::TIMER_ID_VIEWPORT_DRAG) {
+auto handle_interaction_timer(core::AppState& state, HWND hwnd, WPARAM wParam)
+    -> std::pair<bool, LRESULT> {
+  if (wParam == TIMER_ID_VIEWPORT_DRAG) {
     if (!state.preview->interaction.viewport_dragging) {
-      KillTimer(hwnd, features::preview::TIMER_ID_VIEWPORT_DRAG);
-      return 0;
+      KillTimer(hwnd, TIMER_ID_VIEWPORT_DRAG);
+      return {true, 0};
     }
 
     // GetAsyncKeyState 查询物理按键，需要遵循系统的左右键交换设置。
@@ -527,103 +389,61 @@ auto handle_timer(core::AppState& state, HWND hwnd, WPARAM wParam) -> LRESULT {
     if ((GetAsyncKeyState(button) & 0x8000) == 0) {
       end_viewport_drag(state, hwnd);
     }
-    return 0;
+    return {true, 0};
   }
 
-  if (wParam == features::preview::TIMER_ID_TASKBAR_REDRAW) {
-    // 停止定时器
-    KillTimer(hwnd, features::preview::TIMER_ID_TASKBAR_REDRAW);
-    // 恢复任务栏重绘
+  if (wParam == TIMER_ID_TASKBAR_REDRAW) {
+    KillTimer(hwnd, TIMER_ID_TASKBAR_REDRAW);
     restore_taskbar_redraw(state);
-    return 0;
+    return {true, 0};
   }
 
-  if (wParam == features::preview::TIMER_ID_CAPTURE_RESIZE) {
-    KillTimer(hwnd, features::preview::TIMER_ID_CAPTURE_RESIZE);
-    if (auto result = features::preview::capture::apply_pending_resize(state); !result) {
-      features::preview::fail_preview(state, result.error());
-    }
-    return 0;
-  }
-
-  if (wParam == features::preview::TIMER_ID_PREVIEW_CLEANUP) {
-    KillTimer(hwnd, features::preview::TIMER_ID_PREVIEW_CLEANUP);
-    // KillTimer 不会移除已经排队的 WM_TIMER；快速重开后不能清理新会话。
-    if (state.preview->running.load(std::memory_order_acquire)) {
-      return 0;
-    }
-    features::preview::capture::cleanup_capture(state);
-    features::preview::rendering::cleanup_rendering(state);
-    Logger().info("Preview resources cleaned up");
-  }
-
-  return 0;
+  return {false, 0};
 }
 
-auto handle_preview_message(core::AppState& state, HWND hwnd, UINT message, WPARAM wParam,
-                            LPARAM lParam) -> std::pair<bool, LRESULT> {
+}  // namespace
+
+auto cancel_interaction(core::AppState& state) -> void {
+  auto& preview = *state.preview;
+  preview.interaction.is_dragging = false;
+  preview.interaction.viewport_dragging = false;
+  preview.interaction.last_game_window_pos.reset();
+  if (preview.hwnd) {
+    KillTimer(preview.hwnd, TIMER_ID_VIEWPORT_DRAG);
+    KillTimer(preview.hwnd, TIMER_ID_TASKBAR_REDRAW);
+  }
+  if (preview.interaction.move_throttle) {
+    utils::throttle::reset(*preview.interaction.move_throttle);
+  }
+  if (preview.hwnd && GetCapture() == preview.hwnd) {
+    ReleaseCapture();
+  }
+  restore_taskbar_redraw(state);
+}
+
+auto handle_interaction_message(core::AppState& state, HWND hwnd, UINT message, WPARAM wParam,
+                                LPARAM lParam) -> std::pair<bool, LRESULT> {
   switch (message) {
-    case features::preview::WM_PREVIEW_CAPTURE_SIZE_CHANGED: {
-      // WGC 回调只报告尺寸；帧池与预览窗口尺寸由窗口线程统一调整。
-      if (wParam == state.preview->capture_state.generation.load(std::memory_order_acquire)) {
-        const auto extent = static_cast<std::uint64_t>(lParam);
-        const int width = static_cast<int>(extent >> 32);
-        const int height = static_cast<int>(extent & 0xffffffffu);
-        if (auto result = features::preview::capture::queue_resize(state, width, height); !result) {
-          features::preview::fail_preview(state, result.error());
-        }
-      }
-      return {true, 0};
-    }
-
-    case features::preview::WM_PREVIEW_CAPTURE_FAILED: {
-      // 忽略旧会话的迟到失败通知。
-      if (wParam == state.preview->capture_state.generation.load(std::memory_order_acquire) &&
-          state.preview->running.load(std::memory_order_acquire)) {
-        features::preview::stop_preview(state);
-        ui::floating_window::request_repaint(state);
-      }
-      return {true, 0};
-    }
-
-    case WM_PAINT:
-      return {true, handle_paint(state, hwnd)};
-
     case WM_MOUSEMOVE:
       return {true, handle_mouse_move(state, hwnd, wParam, lParam)};
 
     case WM_LBUTTONDOWN:
-      return {true, handle_left_button_down(state, hwnd, wParam, lParam)};
+      return {true, handle_left_button_down(state, hwnd, lParam)};
 
     case WM_LBUTTONUP:
-      return {true, handle_left_button_up(state, hwnd, wParam, lParam)};
+      return {true, handle_left_button_up(state, hwnd)};
 
     case WM_MOUSEWHEEL:
       return {true, handle_mouse_wheel(state, hwnd, wParam, lParam)};
 
     case WM_SIZING:
-      return {true, handle_sizing(state, hwnd, wParam, lParam)};
-
-    case WM_SIZE:
-      return {true, handle_size(state, hwnd, wParam, lParam)};
-
-    case WM_DPICHANGED:
-      return {true, handle_dpi_changed(state, hwnd, wParam, lParam)};
+      return {true, handle_sizing(state, wParam, lParam)};
 
     case WM_NCHITTEST:
-      return {true, handle_nc_hit_test(state, hwnd, wParam, lParam)};
+      return {true, handle_nc_hit_test(state, hwnd, lParam)};
 
     case WM_TIMER:
-      return {true, handle_timer(state, hwnd, wParam)};
-
-    case WM_DESTROY:
-      state.preview->running.store(false, std::memory_order_release);
-      features::preview::capture::cleanup_capture(state);
-      features::preview::rendering::cleanup_rendering(state);
-      cancel_interaction(state);
-      // 预览窗是子窗口；只清理自身资源，不退出应用消息循环。
-      KillTimer(hwnd, features::preview::TIMER_ID_PREVIEW_CLEANUP);
-      return {true, 0};
+      return handle_interaction_timer(state, hwnd, wParam);
 
     default:
       return {false, 0};

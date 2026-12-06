@@ -16,7 +16,7 @@
 #include "features/overlay/usecase.hpp"
 #include "features/photography/state.hpp"
 #include "features/photography/usecase.hpp"
-#include "features/preview/state.hpp"
+#include "features/preview/preview.hpp"
 #include "features/preview/usecase.hpp"
 #include "features/recording/state.hpp"
 #include "features/recording/usecase.hpp"
@@ -174,21 +174,19 @@ auto register_builtin_commands(core::AppState& state) -> void {
       });
 
   // 切换预览窗
-  register_command(
-      registry, {
-                    .id = "preview.toggle",
-                    .i18n_key = "menu.preview_toggle",
-                    .is_toggle = true,
-                    .action =
-                        [&state]() {
-                          features::preview::toggle_preview(state);
-                          ui::floating_window::request_repaint(state);
-                        },
-                    .get_state = [&state]() -> bool {
-                      return state.preview ? state.preview->running.load(std::memory_order_acquire)
-                                           : false;
-                    },
-                });
+  register_command(registry, {
+                                 .id = "preview.toggle",
+                                 .i18n_key = "menu.preview_toggle",
+                                 .is_toggle = true,
+                                 .action =
+                                     [&state]() {
+                                       features::preview::toggle_preview(state);
+                                       ui::floating_window::request_repaint(state);
+                                     },
+                                 .get_state = [&state]() -> bool {
+                                   return features::preview::is_running(state);
+                                 },
+                             });
 
   // 切换叠加层
   register_command(registry, {

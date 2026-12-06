@@ -2,273 +2,239 @@
 
 #include "vendor/std.hpp"
 
-#include "vendor/wil.hpp"
 #include "vendor/windows.hpp"
 #include "vendor/windows/d3d11.hpp"
 
 #include "core/state/app_state.hpp"
-#include "features/preview/rendering.hpp"
 #include "features/preview/state.hpp"
 #include "features/preview/types.hpp"
-#include "utils/graphics/d3d.hpp"
 #include "utils/logger/logger.hpp"
 
 namespace features::preview::viewport {
 
-auto get_game_window_screen_rect(const core::AppState& state) -> RECT {
-  RECT rect = {0, 0, 0, 0};
+namespace {
 
-  if (state.preview->target_window && IsWindow(state.preview->target_window)) {
-    GetWindowRect(state.preview->target_window, &rect);
+auto get_game_window_screen_rect(HWND target_window) -> RECT {
+  RECT rect{};
+  if (target_window && IsWindow(target_window)) {
+    GetWindowRect(target_window, &rect);
   }
-
   return rect;
 }
 
-auto calculate_visible_game_area(const core::AppState& state) -> RECT {
-  if (!state.preview->has_screen_rect) {
-    return RECT{0, 0, 0, 0};
+auto update_viewport_state_locked(PreviewState& preview) -> void {
+  if (!preview.target_window || !preview.hwnd) {
+    return;
   }
 
-  // 工作显示器边界（启动预览时缓存的 screen_rect）
-  RECT screenRect = state.preview->screen_rect;
-  RECT gameRect = get_game_window_screen_rect(state);
+  const RECT game_rect = get_game_window_screen_rect(preview.target_window);
+  preview.game_window_rect = game_rect;
 
-  // 计算游戏窗口与屏幕的交集（可见部分）
-  RECT visibleRect;
-  if (!IntersectRect(&visibleRect, &gameRect, &screenRect)) {
-    // 如果没有交集，返回空矩形
-    visibleRect = {0, 0, 0, 0};
+  if (!preview.has_screen_rect) {
+    preview.viewport = {};
+    preview.viewport.visible = false;
+    return;
   }
 
-  return visibleRect;
+  const RECT& screen_rect = preview.screen_rect;
+
+  RECT visible_area{};
+  if (!IntersectRect(&visible_area, &game_rect, &screen_rect)) {
+    visible_area = {};
+  }
+  preview.viewport.visible_game_area = visible_area;
+
+  const bool fully_visible =
+      (game_rect.left >= screen_rect.left && game_rect.top >= screen_rect.top &&
+       game_rect.right <= screen_rect.right && game_rect.bottom <= screen_rect.bottom);
+  preview.viewport.game_window_fully_visible = fully_visible;
+
+  if (fully_visible) {
+    preview.viewport.visible = false;
+    preview.viewport.viewport_rect = {};
+    return;
+  }
+
+  preview.viewport.visible = true;
+
+  RECT client_rect{};
+  GetClientRect(preview.hwnd, &client_rect);
+  const float preview_width = static_cast<float>(client_rect.right - client_rect.left);
+  const float preview_height = static_cast<float>(client_rect.bottom - client_rect.top);
+  const float game_width = static_cast<float>(game_rect.right - game_rect.left);
+  const float game_height = static_cast<float>(game_rect.bottom - game_rect.top);
+
+  if (preview_width <= 0.0f || preview_height <= 0.0f || game_width <= 0.0f ||
+      game_height <= 0.0f) {
+    preview.viewport.viewport_rect = {};
+    return;
+  }
+
+  const float relative_left =
+      std::clamp(static_cast<float>(visible_area.left - game_rect.left) / game_width, 0.0f, 1.0f);
+  const float relative_top =
+      std::clamp(static_cast<float>(visible_area.top - game_rect.top) / game_height, 0.0f, 1.0f);
+  const float relative_right =
+      std::clamp(static_cast<float>(visible_area.right - game_rect.left) / game_width, 0.0f, 1.0f);
+  const float relative_bottom =
+      std::clamp(static_cast<float>(visible_area.bottom - game_rect.top) / game_height, 0.0f, 1.0f);
+
+  preview.viewport.viewport_rect = {
+      static_cast<LONG>(relative_left * preview_width),
+      static_cast<LONG>(relative_top * preview_height),
+      static_cast<LONG>(relative_right * preview_width),
+      static_cast<LONG>(relative_bottom * preview_height),
+  };
 }
 
-auto calculate_viewport_position(const core::AppState& state, const RECT& visibleArea) -> RECT {
-  RECT result = {0, 0, 0, 0};
-
-  if (!state.preview->hwnd || !state.preview->target_window) {
-    return result;
-  }
-
-  // 获取预览窗口客户区
-  RECT clientRect;
-  GetClientRect(state.preview->hwnd, &clientRect);
-
-  // 计算预览区域
-  int previewTop = state.preview->dpi_sizes.title_height;
-  int previewWidth = clientRect.right - clientRect.left;
-  int previewHeight = clientRect.bottom - clientRect.top;
-
-  if (previewWidth <= 0 || previewHeight <= 0) {
-    return result;
-  }
-
-  RECT gameRect = state.preview->game_window_rect;
-
-  float gameWidth = static_cast<float>(gameRect.right - gameRect.left);
-  float gameHeight = static_cast<float>(gameRect.bottom - gameRect.top);
-
-  if (gameWidth <= 0 || gameHeight <= 0) {
-    return result;
-  }
-
-  // 计算视口框在预览窗口中的像素位置
-  float relativeLeft = static_cast<float>(visibleArea.left - gameRect.left) / gameWidth;
-  float relativeTop = static_cast<float>(visibleArea.top - gameRect.top) / gameHeight;
-  float relativeRight = static_cast<float>(visibleArea.right - gameRect.left) / gameWidth;
-  float relativeBottom = static_cast<float>(visibleArea.bottom - gameRect.top) / gameHeight;
-
-  result.left = static_cast<LONG>(relativeLeft * previewWidth);
-  result.top = static_cast<LONG>(relativeTop * previewHeight) + previewTop;
-  result.right = static_cast<LONG>(relativeRight * previewWidth);
-  result.bottom = static_cast<LONG>(relativeBottom * previewHeight) + previewTop;
-
-  return result;
-}
-
-auto check_game_window_visibility(core::AppState& state) -> bool {
-  if (!state.preview->target_window) {
+auto build_viewport_vertices_locked(const PreviewState& preview,
+                                    std::array<ViewportVertex, VIEWPORT_VERTEX_COUNT>& vertices)
+    -> bool {
+  if (!preview.viewport.visible || !preview.hwnd) {
     return false;
   }
 
-  RECT gameRect = get_game_window_screen_rect(state);
-
-  if (!state.preview->has_screen_rect) {
+  RECT client_rect{};
+  GetClientRect(preview.hwnd, &client_rect);
+  const float preview_width = static_cast<float>(client_rect.right - client_rect.left);
+  const float preview_height = static_cast<float>(client_rect.bottom - client_rect.top);
+  if (preview_width <= 0.0f || preview_height <= 0.0f) {
     return false;
   }
 
-  const auto& screen_rect = state.preview->screen_rect;
-
-  // 检查游戏窗口是否完全在屏幕内
-  return (gameRect.left >= screen_rect.left && gameRect.top >= screen_rect.top &&
-          gameRect.right <= screen_rect.right && gameRect.bottom <= screen_rect.bottom);
-}
-
-auto update_viewport_rect(core::AppState& state) -> void {
-  if (!state.preview->target_window || !state.preview->hwnd) {
-    return;
+  const RECT& visible_area = preview.viewport.visible_game_area;
+  const RECT& game_rect = preview.game_window_rect;
+  const float game_width = static_cast<float>(game_rect.right - game_rect.left);
+  const float game_height = static_cast<float>(game_rect.bottom - game_rect.top);
+  if (game_width <= 0.0f || game_height <= 0.0f) {
+    return false;
   }
 
-  // 更新游戏窗口位置信息
-  state.preview->game_window_rect = get_game_window_screen_rect(state);
-  state.preview->viewport.visible_game_area = calculate_visible_game_area(state);
+  const float viewport_left =
+      std::clamp(static_cast<float>(visible_area.left - game_rect.left) / game_width, 0.0f, 1.0f);
+  const float viewport_top =
+      std::clamp(static_cast<float>(visible_area.top - game_rect.top) / game_height, 0.0f, 1.0f);
+  const float viewport_right =
+      std::clamp(static_cast<float>(visible_area.right - game_rect.left) / game_width, 0.0f, 1.0f);
+  const float viewport_bottom =
+      std::clamp(static_cast<float>(visible_area.bottom - game_rect.top) / game_height, 0.0f, 1.0f);
 
-  // 检查游戏窗口是否完全可见
-  state.preview->viewport.game_window_fully_visible = check_game_window_visibility(state);
-
-  if (state.preview->viewport.game_window_fully_visible) {
-    // 如果游戏窗口完全可见，隐藏视口框
-    state.preview->viewport.visible = false;
-    return;
-  }
-
-  // 游戏窗口超出屏幕，显示视口框
-  state.preview->viewport.visible = true;
-  state.preview->viewport.viewport_rect =
-      calculate_viewport_position(state, state.preview->viewport.visible_game_area);
-}
-
-auto create_viewport_vertices(const core::AppState& state,
-                              std::vector<features::preview::ViewportVertex>& vertices) -> void {
-  vertices.clear();
-
-  if (!state.preview->viewport.visible) {
-    return;
-  }
-
-  // 获取预览窗口客户区大小
-  RECT clientRect;
-  GetClientRect(state.preview->hwnd, &clientRect);
-  float previewWidth = static_cast<float>(clientRect.right - clientRect.left);
-  float previewHeight = static_cast<float>(clientRect.bottom - clientRect.top);
-
-  if (previewWidth <= 0 || previewHeight <= 0) {
-    return;
-  }
-
-  // 计算可见区域在预览窗口中的相对位置
-  RECT visibleArea = state.preview->viewport.visible_game_area;
-  RECT gameRect = state.preview->game_window_rect;
-
-  float gameWidth = static_cast<float>(gameRect.right - gameRect.left);
-  float gameHeight = static_cast<float>(gameRect.bottom - gameRect.top);
-
-  if (gameWidth <= 0 || gameHeight <= 0) {
-    return;
-  }
-
-  // 计算视口框在预览窗口中的归一化坐标 (0-1)
-  float viewportLeft = static_cast<float>(visibleArea.left - gameRect.left) / gameWidth;
-  float viewportTop = static_cast<float>(visibleArea.top - gameRect.top) / gameHeight;
-  float viewportRight = static_cast<float>(visibleArea.right - gameRect.left) / gameWidth;
-  float viewportBottom = static_cast<float>(visibleArea.bottom - gameRect.top) / gameHeight;
-
-  // 限制在0-1范围内
-  viewportLeft = std::clamp(viewportLeft, 0.0f, 1.0f);
-  viewportTop = std::clamp(viewportTop, 0.0f, 1.0f);
-  viewportRight = std::clamp(viewportRight, 0.0f, 1.0f);
-  viewportBottom = std::clamp(viewportBottom, 0.0f, 1.0f);
-
-  // 获取 DPI 缩放后的线宽，并转换为归一化坐标
-  float lineWidthPx = static_cast<float>(state.preview->dpi_sizes.viewport_line_width);
-  float halfThicknessX = (lineWidthPx / 2.0f) / previewWidth;
-  float halfThicknessY = (lineWidthPx / 2.0f) / previewHeight;
+  const float line_width_px = static_cast<float>(preview.dpi_sizes.viewport_line_width);
+  const float half_thickness_x = (line_width_px / 2.0f) / preview_width;
+  const float half_thickness_y = (line_width_px / 2.0f) / preview_height;
 
   // 视口框颜色 RGBA(255, 160, 80, 0.8)
-  features::preview::ViewportVertex::Color frameColor = {255.0f / 255.0f, 160.0f / 255.0f,
-                                                         80.0f / 255.0f, 0.8f};
+  constexpr ViewportVertex::Color frame_color = {255.0f / 255.0f, 160.0f / 255.0f, 80.0f / 255.0f,
+                                                 0.8f};
 
-  // 创建矩形框顶点（4条边，每条边6个顶点 = 24个顶点）
-  vertices.reserve(24);
-
-  // 辅助 lambda：添加一个矩形（2个三角形，6个顶点）
+  size_t index = 0;
   auto add_rect = [&](float x1, float y1, float x2, float y2, float x3, float y3, float x4,
                       float y4) {
-    // 三角形 1: (x1,y1), (x2,y2), (x3,y3)
-    vertices.push_back({{x1, y1}, frameColor});
-    vertices.push_back({{x2, y2}, frameColor});
-    vertices.push_back({{x3, y3}, frameColor});
-    // 三角形 2: (x3,y3), (x4,y4), (x1,y1)
-    vertices.push_back({{x3, y3}, frameColor});
-    vertices.push_back({{x4, y4}, frameColor});
-    vertices.push_back({{x1, y1}, frameColor});
+    vertices[index++] = {{x1, y1}, frame_color};
+    vertices[index++] = {{x2, y2}, frame_color};
+    vertices[index++] = {{x3, y3}, frame_color};
+    vertices[index++] = {{x3, y3}, frame_color};
+    vertices[index++] = {{x4, y4}, frame_color};
+    vertices[index++] = {{x1, y1}, frame_color};
   };
 
   // 上边（水平矩形）
-  add_rect(viewportLeft - halfThicknessX, viewportTop - halfThicknessY,   // 左上
-           viewportRight + halfThicknessX, viewportTop - halfThicknessY,  // 右上
-           viewportRight + halfThicknessX, viewportTop + halfThicknessY,  // 右下
-           viewportLeft - halfThicknessX, viewportTop + halfThicknessY);  // 左下
+  add_rect(viewport_left - half_thickness_x, viewport_top - half_thickness_y,
+           viewport_right + half_thickness_x, viewport_top - half_thickness_y,
+           viewport_right + half_thickness_x, viewport_top + half_thickness_y,
+           viewport_left - half_thickness_x, viewport_top + half_thickness_y);
 
   // 下边（水平矩形）
-  add_rect(viewportLeft - halfThicknessX, viewportBottom - halfThicknessY,   // 左上
-           viewportRight + halfThicknessX, viewportBottom - halfThicknessY,  // 右上
-           viewportRight + halfThicknessX, viewportBottom + halfThicknessY,  // 右下
-           viewportLeft - halfThicknessX, viewportBottom + halfThicknessY);  // 左下
+  add_rect(viewport_left - half_thickness_x, viewport_bottom - half_thickness_y,
+           viewport_right + half_thickness_x, viewport_bottom - half_thickness_y,
+           viewport_right + half_thickness_x, viewport_bottom + half_thickness_y,
+           viewport_left - half_thickness_x, viewport_bottom + half_thickness_y);
 
   // 左边（垂直矩形，避免与上下边重叠）
-  add_rect(viewportLeft - halfThicknessX, viewportTop + halfThicknessY,      // 左上
-           viewportLeft + halfThicknessX, viewportTop + halfThicknessY,      // 右上
-           viewportLeft + halfThicknessX, viewportBottom - halfThicknessY,   // 右下
-           viewportLeft - halfThicknessX, viewportBottom - halfThicknessY);  // 左下
+  add_rect(viewport_left - half_thickness_x, viewport_top + half_thickness_y,
+           viewport_left + half_thickness_x, viewport_top + half_thickness_y,
+           viewport_left + half_thickness_x, viewport_bottom - half_thickness_y,
+           viewport_left - half_thickness_x, viewport_bottom - half_thickness_y);
 
   // 右边（垂直矩形，避免与上下边重叠）
-  add_rect(viewportRight - halfThicknessX, viewportTop + halfThicknessY,      // 左上
-           viewportRight + halfThicknessX, viewportTop + halfThicknessY,      // 右上
-           viewportRight + halfThicknessX, viewportBottom - halfThicknessY,   // 右下
-           viewportRight - halfThicknessX, viewportBottom - halfThicknessY);  // 左下
+  add_rect(viewport_right - half_thickness_x, viewport_top + half_thickness_y,
+           viewport_right + half_thickness_x, viewport_top + half_thickness_y,
+           viewport_right + half_thickness_x, viewport_bottom - half_thickness_y,
+           viewport_right - half_thickness_x, viewport_bottom - half_thickness_y);
+
+  return true;
+}
+
+}  // namespace
+
+auto update_viewport_rect(core::AppState& state) -> void {
+  auto& preview = *state.preview;
+  std::scoped_lock lock(preview.viewport_mutex);
+  update_viewport_state_locked(preview);
+}
+
+auto is_point_in_viewport(core::AppState& state, POINT pt) -> bool {
+  auto& preview = *state.preview;
+  std::scoped_lock lock(preview.viewport_mutex);
+  const RECT& rect = preview.viewport.viewport_rect;
+  return pt.x >= rect.left && pt.x <= rect.right && pt.y >= rect.top && pt.y <= rect.bottom;
+}
+
+auto is_game_window_fully_visible(core::AppState& state) -> bool {
+  auto& preview = *state.preview;
+  std::scoped_lock lock(preview.viewport_mutex);
+  return preview.viewport.game_window_fully_visible;
+}
+
+auto get_move_context(core::AppState& state) -> std::optional<MoveContext> {
+  auto& preview = *state.preview;
+  std::scoped_lock lock(preview.viewport_mutex);
+  if (!preview.has_screen_rect) {
+    return std::nullopt;
+  }
+  return MoveContext{
+      .screen_rect = preview.screen_rect,
+      .game_window_rect = preview.game_window_rect,
+  };
 }
 
 auto render_viewport_frame(core::AppState& state, ID3D11DeviceContext* context,
-                           const wil::com_ptr<ID3D11VertexShader>& vertex_shader,
-                           const wil::com_ptr<ID3D11PixelShader>& pixel_shader,
-                           const wil::com_ptr<ID3D11InputLayout>& input_layout) -> void {
-  if (!state.preview->viewport.visible || !context) {
+                           ID3D11Buffer* vertex_buffer,
+                           const utils::graphics::d3d::ShaderResources& shaders) -> void {
+  if (!context || !vertex_buffer) {
     return;
   }
 
-  // 创建视口框顶点数据
-  std::vector<features::preview::ViewportVertex> vertices;
-  create_viewport_vertices(state, vertices);
-
-  if (vertices.empty()) {
-    return;
+  std::array<ViewportVertex, VIEWPORT_VERTEX_COUNT> vertices{};
+  {
+    auto& preview = *state.preview;
+    std::scoped_lock lock(preview.viewport_mutex);
+    update_viewport_state_locked(preview);
+    if (!build_viewport_vertices_locked(preview, vertices)) {
+      return;
+    }
   }
 
-  // 获取渲染资源
-  auto& rendering_resources = state.preview->rendering_resources;
-  if (!rendering_resources.initialized.load(std::memory_order_acquire)) {
-    Logger().error("Rendering resources not initialized");
+  D3D11_MAPPED_SUBRESOURCE mapped{};
+  const HRESULT hr = context->Map(vertex_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+  if (FAILED(hr)) {
+    Logger().warn("Failed to map preview viewport vertex buffer, HRESULT: 0x{:08X}",
+                  static_cast<unsigned int>(hr));
     return;
   }
+  std::memcpy(mapped.pData, vertices.data(), sizeof(vertices));
+  context->Unmap(vertex_buffer, 0);
 
-  // 创建动态顶点缓冲区
-  auto buffer_result = utils::graphics::d3d::create_vertex_buffer(
-      rendering_resources.d3d_context.device.get(), vertices.data(), vertices.size(),
-      sizeof(features::preview::ViewportVertex),
-      true);  // 动态缓冲区
-
-  if (!buffer_result) {
-    Logger().error("Failed to create viewport vertex buffer");
-    return;
-  }
-
-  auto viewport_buffer = buffer_result.value();
-
-  // 设置渲染状态
-  context->IASetInputLayout(input_layout.get());
+  context->IASetInputLayout(shaders.input_layout.get());
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-  UINT stride = sizeof(features::preview::ViewportVertex);
-  UINT offset = 0;
-  ID3D11Buffer* buffer = viewport_buffer.get();
-  context->IASetVertexBuffers(0, 1, &buffer, &stride, &offset);
+  const UINT stride = sizeof(ViewportVertex);
+  const UINT offset = 0;
+  context->IASetVertexBuffers(0, 1, &vertex_buffer, &stride, &offset);
 
-  context->VSSetShader(vertex_shader.get(), nullptr, 0);
-  context->PSSetShader(pixel_shader.get(), nullptr, 0);
+  context->VSSetShader(shaders.vertex_shader.get(), nullptr, 0);
+  context->PSSetShader(shaders.pixel_shader.get(), nullptr, 0);
 
-  // 绘制视口框矩形
   context->Draw(static_cast<UINT>(vertices.size()), 0);
 }
 
