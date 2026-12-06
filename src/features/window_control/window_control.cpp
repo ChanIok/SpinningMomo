@@ -5,7 +5,7 @@
 #include "vendor/windows.hpp"
 
 #include "core/state/app_state.hpp"
-#include "features/overlay/state.hpp"
+#include "features/overlay/overlay.hpp"
 #include "features/settings/state.hpp"
 #include "features/window_control/state.hpp"
 #include "ui/floating_window/state.hpp"
@@ -271,8 +271,7 @@ auto process_center_lock_monitor(core::AppState& state) -> void {
 
   // 虚拟屏叠加层运行时，游戏已隔离在虚拟屏且由 overlay 独占管理 ClipCursor，
   // 中心锁监控必须让出控制权，避免把 overlay 的 game_rect 裁剪区误判为游戏锁鼠并强行缩到中心。
-  if (state.overlay && state.overlay->running.load(std::memory_order_acquire) &&
-      state.overlay->mode == features::overlay::OverlayMode::VirtualDisplay) {
+  if (features::overlay::is_virtual_display_active(state)) {
     revert();
     return;
   }

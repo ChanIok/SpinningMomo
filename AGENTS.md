@@ -107,6 +107,7 @@ The main frontend lives in `web/` and uses Vue 3 + TypeScript + Pinia + Tailwind
 Detailed design guidelines and invariants for critical subsystems live in their respective `README.md` files. Read these on-demand only when your task directly involves modifying or refactoring the subsystem:
 
 - `src/features/gallery/README.md` — Asset identity, metadata inheritance, 30-day missing lifecycle, and scanner/watcher invariants.
+- `src/features/overlay/README.md` — Shared capture/render host, isolated MoveWindow & VirtualDisplay modes, 3-layer state lifecycle, and 3-thread ownership invariants.
 - `src/core/state/README.md` — `AppState` layout, header forward declarations, and API dependency conventions.
 - `src/extensions/infinity_nikki/README.md` — Infinity Nikki media hardlink mirroring, task orchestration, and modification checklist.
 - `android/capture/README.md` — Android capture daemon (momo-capture) architecture, VirtualDisplay pipeline, and ADB debugging.

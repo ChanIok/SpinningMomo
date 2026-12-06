@@ -13,7 +13,6 @@
 #include "features/letterbox/letterbox.hpp"
 #include "features/letterbox/state.hpp"
 #include "features/overlay/geometry.hpp"
-#include "features/overlay/interaction.hpp"
 #include "features/overlay/overlay.hpp"
 #include "features/overlay/state.hpp"
 #include "features/preview/preview.hpp"
@@ -111,58 +110,8 @@ auto calculate_menu_resolution(const core::AppState& state, double ratio,
 auto prepare_transform_actions(core::AppState& state, HWND target_window, int target_width,
                                int target_height, const utils::display::MonitorInfo& monitor_info)
     -> bool {
-  if (!state.overlay->enabled) {
-    return false;
-  }
-
-  const auto& screen = monitor_info.monitor_rect;
-  const auto& overlay_window = state.overlay->window;
-  const auto expected_mode = features::overlay::is_virtual_display_mode_enabled(state)
-                                 ? features::overlay::OverlayMode::VirtualDisplay
-                                 : features::overlay::OverlayMode::MoveWindow;
-  if (state.overlay->running.load(std::memory_order_acquire) &&
-      (state.overlay->mode != expected_mode || overlay_window.screen_left != screen.left ||
-       overlay_window.screen_top != screen.top ||
-       overlay_window.screen_width != utils::display::rect_width(screen) ||
-       overlay_window.screen_height != utils::display::rect_height(screen))) {
-    // 展示屏或叠加层模式已变更：停止旧会话，再按本次配置重新启动。
-    features::overlay::stop_overlay(state);
-  }
-
-  auto screen_w = utils::display::rect_width(monitor_info.monitor_rect);
-  auto screen_h = utils::display::rect_height(monitor_info.monitor_rect);
-  bool will_need_overlay = features::overlay::geometry::should_use_overlay(
-      target_width, target_height, screen_w, screen_h);
-
-  if (state.overlay->running.load(std::memory_order_acquire)) {
-    // 虚拟屏叠加层模式下，目标尺寸已回到展示屏内：先停叠加层捕获并归还光标/隐藏叠加层，
-    // 暂保留虚拟屏分辨率，待游戏窗口迁回展示屏后再在 post_transform_actions 中恢复虚拟屏。
-    if (state.overlay->mode == features::overlay::OverlayMode::VirtualDisplay &&
-        !will_need_overlay) {
-      features::overlay::stop_overlay(state, false, false);
-      return false;
-    }
-
-    // overlay 已运行，冻结当前帧
-    state.overlay->is_transforming.store(true, std::memory_order_release);
-    features::overlay::freeze_overlay(state);
-    return false;  // 不需要等待首帧
-  } else if (will_need_overlay) {
-    // overlay 未运行，但目标尺寸需要 overlay，启动并在首帧后自动冻结
-    state.overlay->is_transforming.store(true, std::memory_order_release);
-    auto overlay_result =
-        features::overlay::start_overlay(state, target_window, monitor_info, true);
-    if (overlay_result) {
-      return true;  // 需要等待首帧
-    } else {
-      Logger().error("Failed to start overlay before window transform: {}", overlay_result.error());
-      state.overlay->is_transforming.store(false, std::memory_order_release);
-      return false;
-    }
-  }
-
-  // overlay 未运行，目标也不需要，什么都不做
-  return false;
+  return features::overlay::begin_window_transform(state, target_window, monitor_info, target_width,
+                                                   target_height);
 }
 
 // 变换后的后续处理
@@ -172,39 +121,11 @@ auto post_transform_actions(core::AppState& state, HWND target_window,
       state.preview->target_window == target_window) {
     features::preview::set_working_monitor(state, monitor_info);
   }
-  if (state.overlay->is_transforming.load(std::memory_order_acquire)) {
-    auto dimensions = features::overlay::geometry::get_window_dimensions(target_window);
-    auto screen_w = utils::display::rect_width(monitor_info.monitor_rect);
-    auto screen_h = utils::display::rect_height(monitor_info.monitor_rect);
-    bool still_needs_overlay =
-        dimensions && features::overlay::geometry::should_use_overlay(
-                          dimensions->first, dimensions->second, screen_w, screen_h);
 
-    // 先结束 transform 状态，再解冻 overlay。
-    // 这样解冻后到达的第一帧新尺寸会被正常消费，而不会再走“变换中忽略 resize”的分支。
-    state.overlay->is_transforming.store(false, std::memory_order_release);
-
-    if (still_needs_overlay) {
-      // 仍需 overlay：解冻继续
-      features::overlay::unfreeze_overlay(state);
-      if (state.overlay->mode == features::overlay::OverlayMode::MoveWindow) {
-        features::overlay::interaction::suppress_taskbar_redraw(state);
-      } else {
-        features::overlay::interaction::refresh_focus_state(state);
-      }
-    } else {
-      // 不需要 overlay：停止
-      features::overlay::stop_overlay(state);
-    }
-  }
-
-  // 叠加层已停止（含变换前已按三步时序停掉的虚拟屏会话）：游戏窗口已离开虚拟屏，此时安全恢复虚拟屏模式。
-  if (!state.overlay->running.load(std::memory_order_acquire)) {
-    features::overlay::restore_virtual_display_if_needed(state);
-  }
+  features::overlay::finish_window_transform(state, target_window, monitor_info);
 
   // 重启 letterbox
-  if (!state.overlay->running.load(std::memory_order_acquire) && state.letterbox->enabled) {
+  if (!features::overlay::is_running(state) && state.letterbox->enabled) {
     auto letterbox_result = features::letterbox::show(state, target_window, monitor_info);
     if (!letterbox_result) {
       Logger().error("Failed to restart letterbox after window transform: {}",
@@ -288,8 +209,7 @@ auto transform_ratio_async(core::AppState& state, size_t ratio_index, double rat
 
   // 如果需要等待 overlay 首帧（最多 500ms）
   if (needs_wait_first_frame) {
-    for (int i = 0; i < 50 && !state.overlay->freeze_rendering.load(std::memory_order_acquire);
-         ++i) {
+    for (int i = 0; i < 50 && !features::overlay::is_rendering_frozen(state); ++i) {
       co_await core::async::ui_delay{std::chrono::milliseconds(10)};
     }
   }
@@ -298,12 +218,7 @@ auto transform_ratio_async(core::AppState& state, size_t ratio_index, double rat
   auto result = features::window_control::apply_window_transform(
       state, *target_window, new_resolution, placement->monitor_info, placement->options);
   if (!result) {
-    state.overlay->is_transforming.store(false, std::memory_order_release);
-    if (state.overlay->running.load(std::memory_order_acquire)) {
-      features::overlay::unfreeze_overlay(state);
-    } else {
-      features::overlay::restore_virtual_display_if_needed(state);
-    }
+    features::overlay::abort_window_transform(state);
     core::notifications::show_notification(
         state, state.i18n->texts["label.app_name"],
         state.i18n->texts["message.window_adjust_failed"] + ": " + result.error());
@@ -311,7 +226,7 @@ auto transform_ratio_async(core::AppState& state, size_t ratio_index, double rat
   }
 
   // 后续处理：等待窗口稳定后决定 overlay 状态
-  if (state.overlay->is_transforming.load(std::memory_order_acquire)) {
+  if (features::overlay::is_transforming(state)) {
     co_await core::async::ui_delay{std::chrono::milliseconds(400)};
   }
   post_transform_actions(state, *target_window, *monitor_info);
@@ -376,8 +291,7 @@ auto transform_resolution_async(core::AppState& state, size_t resolution_index)
 
   // 如果需要等待 overlay 首帧（最多 500ms）
   if (needs_wait_first_frame) {
-    for (int i = 0; i < 50 && !state.overlay->freeze_rendering.load(std::memory_order_acquire);
-         ++i) {
+    for (int i = 0; i < 50 && !features::overlay::is_rendering_frozen(state); ++i) {
       co_await core::async::ui_delay{std::chrono::milliseconds(10)};
     }
   }
@@ -386,12 +300,7 @@ auto transform_resolution_async(core::AppState& state, size_t resolution_index)
   auto result = features::window_control::apply_window_transform(
       state, *target_window, new_resolution, placement->monitor_info, placement->options);
   if (!result) {
-    state.overlay->is_transforming.store(false, std::memory_order_release);
-    if (state.overlay->running.load(std::memory_order_acquire)) {
-      features::overlay::unfreeze_overlay(state);
-    } else {
-      features::overlay::restore_virtual_display_if_needed(state);
-    }
+    features::overlay::abort_window_transform(state);
     core::notifications::show_notification(
         state, state.i18n->texts["label.app_name"],
         state.i18n->texts["message.window_adjust_failed"] + ": " + result.error());
@@ -399,7 +308,7 @@ auto transform_resolution_async(core::AppState& state, size_t resolution_index)
   }
 
   // 后续处理：等待窗口稳定后决定 overlay 状态
-  if (state.overlay->is_transforming.load(std::memory_order_acquire)) {
+  if (features::overlay::is_transforming(state)) {
     co_await core::async::ui_delay{std::chrono::milliseconds(400)};
   }
   post_transform_actions(state, *target_window, *monitor_info);
@@ -503,10 +412,7 @@ auto reset_window_transform(core::AppState& state) -> void {
 
   // 若重置后的目标尺寸不再需要叠加层，先停掉叠加层捕获并归还光标、隐藏叠加层，
   // 待游戏窗口迁回展示屏后再恢复虚拟屏原始分辨率，避免游戏还在虚拟屏上时被缩屏挤压。
-  if (state.overlay->running.load(std::memory_order_acquire) &&
-      !features::overlay::geometry::should_use_overlay(target_w, target_h, screen_w, screen_h)) {
-    features::overlay::stop_overlay(state, false, false);
-  }
+  features::overlay::prepare_window_reset(state, *monitor_info, target_w, target_h);
 
   std::expected<void, std::string> result = std::unexpected("Unknown reset mode");
   if (reset_resolution.width > 0 && reset_resolution.height > 0) {
@@ -521,7 +427,7 @@ auto reset_window_transform(core::AppState& state) -> void {
                                                               options);
   }
 
-  if (!state.overlay->running.load(std::memory_order_acquire)) {
+  if (!features::overlay::is_running(state)) {
     features::overlay::restore_virtual_display_if_needed(state);
   }
 

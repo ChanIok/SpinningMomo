@@ -1,4 +1,4 @@
-#include "features/overlay/cursor.hpp"
+#include "features/overlay/modes/virtual_display/cursor_renderer.hpp"
 
 #include "vendor/std.hpp"
 
@@ -8,13 +8,13 @@
 
 #include "core/state/app_state.hpp"
 #include "features/overlay/geometry.hpp"
-#include "features/overlay/shaders.hpp"
+#include "features/overlay/modes/virtual_display/cursor_shaders.hpp"
 #include "features/overlay/state.hpp"
 #include "features/overlay/types.hpp"
 #include "utils/graphics/d3d.hpp"
 #include "utils/logger/logger.hpp"
 
-namespace features::overlay::cursor {
+namespace features::overlay::modes::virtual_display::cursor_renderer {
 
 namespace {
 
@@ -89,34 +89,6 @@ auto query_sdr_white_scale(HWND overlay_hwnd, bool enable_hdr) -> float {
   return kDefaultHdrSdrWhiteScale;
 }
 
-auto get_target_client_rect_screen(HWND target_window) -> std::optional<RECT> {
-  if (!target_window || !IsWindow(target_window)) {
-    return std::nullopt;
-  }
-
-  RECT client_rect{};
-  if (!GetClientRect(target_window, &client_rect)) {
-    return std::nullopt;
-  }
-
-  POINT top_left{client_rect.left, client_rect.top};
-  POINT bottom_right{client_rect.right, client_rect.bottom};
-  if (!ClientToScreen(target_window, &top_left) || !ClientToScreen(target_window, &bottom_right)) {
-    return std::nullopt;
-  }
-
-  if (bottom_right.x <= top_left.x || bottom_right.y <= top_left.y) {
-    return std::nullopt;
-  }
-
-  return RECT{
-      .left = top_left.x,
-      .top = top_left.y,
-      .right = bottom_right.x,
-      .bottom = bottom_right.y,
-  };
-}
-
 auto create_pixel_shader(ID3D11Device* device, const std::string& hlsl)
     -> std::expected<wil::com_ptr<ID3D11PixelShader>, std::string> {
   auto blob_result = utils::graphics::d3d::compile_shader(hlsl, "main", "ps_4_0");
@@ -134,9 +106,8 @@ auto create_pixel_shader(ID3D11Device* device, const std::string& hlsl)
   return ps;
 }
 
-auto resolve_cursor_texture(core::AppState& state, HCURSOR hcursor) -> const CursorTextureEntry* {
-  auto& overlay_state = *state.overlay;
-  auto& cursor_state = overlay_state.rendering.cursor;
+auto resolve_cursor_texture(HostState& host, HCURSOR hcursor) -> const CursorTextureEntry* {
+  auto& cursor_state = host.cursor_renderer;
 
   if (auto it = cursor_state.cache.find(hcursor); it != cursor_state.cache.end()) {
     return &it->second;
@@ -196,9 +167,8 @@ auto resolve_cursor_texture(core::AppState& state, HCURSOR hcursor) -> const Cur
       .size = {width, height},
   };
 
-  const bool enable_hdr = overlay_state.enable_hdr;
   DXGI_FORMAT texture_format =
-      enable_hdr ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+      host.enable_hdr ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
   UINT row_pitch = static_cast<UINT>(width * 4);
 
   if (icon_info.hbmColor) {
@@ -211,13 +181,11 @@ auto resolve_cursor_texture(core::AppState& state, HCURSOR hcursor) -> const Cur
     }
 
     if (has_alpha) {
-      // 标准 32 位 BGRA 光标：转为直线 RGBA，交给硬件 SRGB 采样与标准 Alpha 混合。
       entry.type = CursorTextureType::Color;
       for (size_t i = 0; i < pixels.size(); i += 4) {
         std::swap(pixels[i], pixels[i + 2]);
       }
     } else {
-      // 彩色掩码光标：读取 AND 掩码判断是否包含反色（XOR）像素。
       std::vector<uint8_t> mask_pixels(bi.bmiHeader.biSizeImage);
       if (GetDIBits(screen_dc, icon_info.hbmMask, 0, static_cast<UINT>(raw_height),
                     mask_pixels.data(), &bi, DIB_RGB_COLORS) != raw_height) {
@@ -246,7 +214,6 @@ auto resolve_cursor_texture(core::AppState& state, HCURSOR hcursor) -> const Cur
           }
         }
       } else {
-        // 含 XOR 像素时保持原始 sRGB UNORM 供着色器按位异或计算。
         entry.type = CursorTextureType::MaskedColor;
         texture_format = DXGI_FORMAT_R8G8B8A8_UNORM;
         for (size_t i = 0; i < pixels.size(); i += 4) {
@@ -294,7 +261,7 @@ auto resolve_cursor_texture(core::AppState& state, HCURSOR hcursor) -> const Cur
     }
   }
 
-  ID3D11Device* device = overlay_state.rendering.d3d_context.device.get();
+  ID3D11Device* device = host.d3d_context.device.get();
   D3D11_TEXTURE2D_DESC tex_desc{};
   tex_desc.Width = static_cast<UINT>(width);
   tex_desc.Height = static_cast<UINT>(height);
@@ -329,15 +296,15 @@ auto resolve_cursor_texture(core::AppState& state, HCURSOR hcursor) -> const Cur
 
 }  // namespace
 
-auto initialize_cursor_renderer(core::AppState& state) -> std::expected<void, std::string> {
-  auto& overlay_state = *state.overlay;
-  auto& cursor_state = overlay_state.rendering.cursor;
-  ID3D11Device* device = overlay_state.rendering.d3d_context.device.get();
+auto initialize(core::AppState& state) -> std::expected<void, std::string> {
+  auto& host = state.overlay->host;
+  auto& cursor_state = host.cursor_renderer;
+  ID3D11Device* device = host.d3d_context.device.get();
   if (!device) {
     return std::unexpected("D3D device is null");
   }
 
-  cleanup_cursor_renderer(state);
+  cleanup(state);
 
   auto vb_result =
       utils::graphics::d3d::create_vertex_buffer(device, nullptr, 4, sizeof(Vertex), true);
@@ -346,11 +313,10 @@ auto initialize_cursor_renderer(core::AppState& state) -> std::expected<void, st
   }
   cursor_state.vertex_buffer = std::move(*vb_result);
 
-  cursor_state.sdr_white_scale =
-      query_sdr_white_scale(overlay_state.window.overlay_hwnd, overlay_state.enable_hdr);
+  cursor_state.sdr_white_scale = query_sdr_white_scale(host.overlay_hwnd, host.enable_hdr);
   const CursorConstants constants{
       .sdr_white_scale = cursor_state.sdr_white_scale,
-      .is_hdr = overlay_state.enable_hdr ? 1.0f : 0.0f,
+      .is_hdr = host.enable_hdr ? 1.0f : 0.0f,
   };
 
   D3D11_BUFFER_DESC cb_desc{};
@@ -362,7 +328,7 @@ auto initialize_cursor_renderer(core::AppState& state) -> std::expected<void, st
   cb_init.pSysMem = &constants;
   HRESULT hr = device->CreateBuffer(&cb_desc, &cb_init, cursor_state.constant_buffer.put());
   if (FAILED(hr)) {
-    cleanup_cursor_renderer(state);
+    cleanup(state);
     return std::unexpected(std::format("Failed to create cursor constant buffer, HRESULT: 0x{:08X}",
                                        static_cast<unsigned int>(hr)));
   }
@@ -377,40 +343,40 @@ auto initialize_cursor_renderer(core::AppState& state) -> std::expected<void, st
   sampler_desc.MaxLOD = kD3d11Float32Max;
   hr = device->CreateSamplerState(&sampler_desc, cursor_state.point_sampler.put());
   if (FAILED(hr)) {
-    cleanup_cursor_renderer(state);
+    cleanup(state);
     return std::unexpected(std::format("Failed to create cursor point sampler, HRESULT: 0x{:08X}",
                                        static_cast<unsigned int>(hr)));
   }
 
-  auto color_ps = create_pixel_shader(device, shaders::CURSOR_COLOR_PIXEL_SHADER);
+  auto color_ps = create_pixel_shader(device, cursor_shaders::CURSOR_COLOR_PIXEL_SHADER);
   if (!color_ps) {
-    cleanup_cursor_renderer(state);
+    cleanup(state);
     return std::unexpected(color_ps.error());
   }
   cursor_state.color_ps = std::move(*color_ps);
 
-  auto masked_ps = create_pixel_shader(device, shaders::CURSOR_MASKED_PIXEL_SHADER);
+  auto masked_ps = create_pixel_shader(device, cursor_shaders::CURSOR_MASKED_PIXEL_SHADER);
   if (!masked_ps) {
-    cleanup_cursor_renderer(state);
+    cleanup(state);
     return std::unexpected(masked_ps.error());
   }
   cursor_state.masked_ps = std::move(*masked_ps);
 
-  auto mono_ps = create_pixel_shader(device, shaders::CURSOR_MONOCHROME_PIXEL_SHADER);
+  auto mono_ps = create_pixel_shader(device, cursor_shaders::CURSOR_MONOCHROME_PIXEL_SHADER);
   if (!mono_ps) {
-    cleanup_cursor_renderer(state);
+    cleanup(state);
     return std::unexpected(mono_ps.error());
   }
   cursor_state.monochrome_ps = std::move(*mono_ps);
 
   cursor_state.initialized = true;
   Logger().debug("Overlay cursor renderer initialized (hdr={}, sdr_white_scale={:.2f})",
-                 overlay_state.enable_hdr, cursor_state.sdr_white_scale);
+                 host.enable_hdr, cursor_state.sdr_white_scale);
   return {};
 }
 
-auto cleanup_cursor_renderer(core::AppState& state) -> void {
-  auto& cursor_state = state.overlay->rendering.cursor;
+auto cleanup(core::AppState& state) -> void {
+  auto& cursor_state = state.overlay->host.cursor_renderer;
   cursor_state.initialized = false;
   cursor_state.cache.clear();
   cursor_state.vertex_buffer.reset();
@@ -424,17 +390,17 @@ auto cleanup_cursor_renderer(core::AppState& state) -> void {
 
 auto draw_cursor(core::AppState& state) -> void {
   auto& overlay_state = *state.overlay;
-  auto& rendering_state = overlay_state.rendering;
-  auto& cursor_state = rendering_state.cursor;
+  auto& host = overlay_state.host;
+  auto& session = overlay_state.session;
+  auto& cursor_state = host.cursor_renderer;
 
-  if (overlay_state.mode != OverlayMode::VirtualDisplay ||
-      !overlay_state.virtual_display.draw_cursor.load(std::memory_order_acquire) ||
-      !cursor_state.initialized) {
+  if (session.mode != OverlayMode::VirtualDisplay ||
+      !session.draw_virtual_cursor.load(std::memory_order_acquire) || !cursor_state.initialized) {
     return;
   }
 
-  const int window_width = overlay_state.window.window_width;
-  const int window_height = overlay_state.window.window_height;
+  const int window_width = session.layout.window_width;
+  const int window_height = session.layout.window_height;
   if (window_width <= 0 || window_height <= 0) {
     return;
   }
@@ -445,59 +411,27 @@ auto draw_cursor(core::AppState& state) -> void {
     return;
   }
 
-  auto game_rect = get_target_client_rect_screen(overlay_state.window.target_window);
-  if (!game_rect) {
+  auto game_rect = geometry::get_target_client_rect_screen(session.target_window);
+  auto content_local =
+      geometry::get_overlay_content_local_rect(session.layout, overlay_state.use_letterbox_mode);
+  if (!game_rect || !content_local) {
     return;
   }
 
-  const LONG game_w = game_rect->right - game_rect->left;
-  const LONG game_h = game_rect->bottom - game_rect->top;
-  if (game_w <= 0 || game_h <= 0) {
-    return;
-  }
+  auto [rel_x, rel_y] = geometry::point_to_relative(ci.ptScreenPos, *game_rect);
+  const POINT local_pt = geometry::relative_to_point(rel_x, rel_y, *content_local);
 
-  int content_left = 0;
-  int content_top = 0;
-  int content_width = window_width;
-  int content_height = window_height;
-  if (overlay_state.window.use_letterbox_mode && overlay_state.window.cached_game_width > 0 &&
-      overlay_state.window.cached_game_height > 0) {
-    std::tie(content_left, content_top, content_width, content_height) =
-        geometry::calculate_letterbox_area(
-            overlay_state.window.screen_width, overlay_state.window.screen_height,
-            overlay_state.window.cached_game_width, overlay_state.window.cached_game_height);
-    if (content_width <= 0 || content_height <= 0) {
-      return;
-    }
-  }
-
-  const double rel_x =
-      (game_w > 1)
-          ? std::clamp((ci.ptScreenPos.x - game_rect->left) / static_cast<double>(game_w - 1), 0.0,
-                       1.0)
-          : 0.5;
-  const double rel_y =
-      (game_h > 1)
-          ? std::clamp((ci.ptScreenPos.y - game_rect->top) / static_cast<double>(game_h - 1), 0.0,
-                       1.0)
-          : 0.5;
-
-  const LONG local_x =
-      content_left + static_cast<LONG>(std::lround(rel_x * std::max(0, content_width - 1)));
-  const LONG local_y =
-      content_top + static_cast<LONG>(std::lround(rel_y * std::max(0, content_height - 1)));
-
-  const CursorTextureEntry* entry = resolve_cursor_texture(state, ci.hCursor);
+  const CursorTextureEntry* entry = resolve_cursor_texture(host, ci.hCursor);
   if (!entry || !entry->srv) {
     return;
   }
 
-  if (entry->type != CursorTextureType::Color && !rendering_state.scene_srv) {
+  if (entry->type != CursorTextureType::Color && !host.scene_srv) {
     return;
   }
 
-  const float left_px = static_cast<float>(local_x - entry->hotspot.x);
-  const float top_px = static_cast<float>(local_y - entry->hotspot.y);
+  const float left_px = static_cast<float>(local_pt.x - entry->hotspot.x);
+  const float top_px = static_cast<float>(local_pt.y - entry->hotspot.y);
   const float right_px = left_px + static_cast<float>(entry->size.cx);
   const float bottom_px = top_px + static_cast<float>(entry->size.cy);
   if (right_px <= 0.0f || bottom_px <= 0.0f || left_px >= static_cast<float>(window_width) ||
@@ -512,7 +446,7 @@ auto draw_cursor(core::AppState& state) -> void {
   const float ndc_top = 1.0f - top_px * inv_h;
   const float ndc_bottom = 1.0f - bottom_px * inv_h;
 
-  ID3D11DeviceContext* context = rendering_state.d3d_context.context.get();
+  ID3D11DeviceContext* context = host.d3d_context.context.get();
   D3D11_MAPPED_SUBRESOURCE mapped{};
   if (FAILED(
           context->Map(cursor_state.vertex_buffer.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -535,7 +469,7 @@ auto draw_cursor(core::AppState& state) -> void {
   viewport.MaxDepth = 1.0f;
   context->RSSetViewports(1, &viewport);
 
-  auto& basic_shaders = rendering_state.shader_resources;
+  auto& basic_shaders = host.shader_resources;
   context->VSSetShader(basic_shaders.vertex_shader.get(), nullptr, 0);
   context->IASetInputLayout(basic_shaders.input_layout.get());
 
@@ -562,7 +496,7 @@ auto draw_cursor(core::AppState& state) -> void {
                              ? cursor_state.masked_ps.get()
                              : cursor_state.monochrome_ps.get(),
                          nullptr, 0);
-    ID3D11ShaderResourceView* srvs[2] = {rendering_state.scene_srv.get(), entry->srv.get()};
+    ID3D11ShaderResourceView* srvs[2] = {host.scene_srv.get(), entry->srv.get()};
     context->PSSetShaderResources(0, 2, srvs);
     context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
   }
@@ -574,4 +508,4 @@ auto draw_cursor(core::AppState& state) -> void {
   context->PSSetShaderResources(0, 2, null_srvs);
 }
 
-}  // namespace features::overlay::cursor
+}  // namespace features::overlay::modes::virtual_display::cursor_renderer

@@ -9,7 +9,6 @@
 #include "features/letterbox/letterbox.hpp"
 #include "features/letterbox/state.hpp"
 #include "features/overlay/overlay.hpp"
-#include "features/overlay/state.hpp"
 #include "features/settings/settings.hpp"
 #include "features/settings/state.hpp"
 #include "features/window_control/window_control.hpp"
@@ -30,8 +29,9 @@ auto toggle_letterbox(core::AppState& state) -> void {
 
   std::wstring window_title = utils::string::FromUtf8(state.settings->raw.window.target_title);
   auto target_window = features::window_control::find_target_window(window_title);
+  const bool overlay_running = features::overlay::is_running(state);
   std::optional<utils::display::MonitorInfo> monitor_info;
-  if (target_window && (!is_enabled || state.overlay->running.load(std::memory_order_acquire))) {
+  if (target_window && !is_enabled && !overlay_running) {
     auto resolved = features::window_control::resolve_working_monitor(state);
     if (!resolved) {
       core::notifications::show_notification(
@@ -44,7 +44,7 @@ auto toggle_letterbox(core::AppState& state) -> void {
 
   auto old_settings = state.settings->raw;
 
-  // 切换启用状态
+  // 切换启用状态（若叠加层正在运行，set_letterbox_mode 会原地刷新叠加层布局与画面）
   state.letterbox->enabled = !is_enabled;
   features::overlay::set_letterbox_mode(state, !is_enabled);
 
@@ -71,52 +71,32 @@ auto toggle_letterbox(core::AppState& state) -> void {
                                                 "Settings updated via letterbox toggle");
   }
 
-  // 根据叠加层是否运行采取不同的处理方式
-  if (state.overlay->running.load(std::memory_order_acquire)) {
-    // 叠加层正在运行时，黑边模式由叠加层模块处理
-    // 只需重启叠加层以应用新的黑边模式设置
-    if (target_window) {
-      features::overlay::stop_overlay(state);
-      auto start_result = features::overlay::start_overlay(state, *target_window, *monitor_info);
+  // 叠加层正在运行时由叠加层原地接管黑边，无需操作独立黑边窗口。
+  if (overlay_running) {
+    return;
+  }
 
-      if (!start_result) {
-        Logger().error("Failed to restart overlay after letterbox mode change: {}",
-                       start_result.error());
+  // 叠加层未运行时，由独立黑边窗口模块处理
+  if (!is_enabled) {
+    if (target_window) {
+      if (auto result = features::letterbox::show(state, *target_window, *monitor_info); !result) {
+        Logger().error("Failed to show letterbox: {}", result.error());
         // 回滚启用状态
-        state.letterbox->enabled = is_enabled;
-        state.settings->raw.features.letterbox.enabled = is_enabled;
-        std::string error_message =
-            state.i18n->texts["message.letterbox_toggle_failed"] + start_result.error();
-        core::notifications::show_notification(state, state.i18n->texts["label.app_name"],
-                                               error_message);
-      }
-    }
-  } else {
-    // 叠加层未运行时，黑边模式由letterbox模块处理
-    if (!is_enabled) {
-      // 启用黑边模式
-      if (target_window) {
-        if (auto result = features::letterbox::show(state, *target_window, *monitor_info);
-            !result) {
-          Logger().error("Failed to show letterbox: {}", result.error());
-          // 回滚启用状态
-          state.letterbox->enabled = false;
-          state.settings->raw.features.letterbox.enabled = false;
-          std::string error_message =
-              state.i18n->texts["message.letterbox_toggle_failed"] + result.error();
-          core::notifications::show_notification(state, state.i18n->texts["label.app_name"],
-                                                 error_message);
-        }
-      }
-    } else {
-      // 禁用黑边模式
-      if (auto result = features::letterbox::shutdown(state); !result) {
-        Logger().error("Failed to shutdown letterbox: {}", result.error());
+        state.letterbox->enabled = false;
+        state.settings->raw.features.letterbox.enabled = false;
         std::string error_message =
             state.i18n->texts["message.letterbox_toggle_failed"] + result.error();
         core::notifications::show_notification(state, state.i18n->texts["label.app_name"],
                                                error_message);
       }
+    }
+  } else {
+    if (auto result = features::letterbox::shutdown(state); !result) {
+      Logger().error("Failed to shutdown letterbox: {}", result.error());
+      std::string error_message =
+          state.i18n->texts["message.letterbox_toggle_failed"] + result.error();
+      core::notifications::show_notification(state, state.i18n->texts["label.app_name"],
+                                             error_message);
     }
   }
 }

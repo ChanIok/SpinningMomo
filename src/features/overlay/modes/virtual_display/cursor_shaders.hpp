@@ -2,36 +2,10 @@
 
 #include "vendor/std.hpp"
 
-namespace features::overlay::shaders {
-
-// 基本渲染着色器（用于显示捕获的游戏画面）
-const std::string BASIC_VERTEX_SHADER = R"(
-struct VS_INPUT {
-    float2 pos : POSITION;
-    float2 tex : TEXCOORD;
-};
-struct PS_INPUT {
-    float4 pos : SV_POSITION;
-    float2 tex : TEXCOORD;
-};
-PS_INPUT main(VS_INPUT input) {
-    PS_INPUT output;
-    output.pos = float4(input.pos, 0.0f, 1.0f);
-    output.tex = input.tex;
-    return output;
-}
-)";
-
-const std::string BASIC_PIXEL_SHADER = R"(
-Texture2D<float4> tex : register(t0);
-SamplerState samp : register(s0);
-float4 main(float4 pos : SV_POSITION, float2 texCoord : TEXCOORD) : SV_Target {
-    return tex.Sample(samp, texCoord);
-}
-)";
+namespace features::overlay::modes::virtual_display::cursor_shaders {
 
 // 彩色自绘光标着色器：SDR 乘 1.0，HDR 硬件 sRGB->线性采样后乘 Windows SDR 白电平倍率。
-const std::string CURSOR_COLOR_PIXEL_SHADER = R"(
+inline const std::string CURSOR_COLOR_PIXEL_SHADER = R"(
 cbuffer CursorConstants : register(b0) {
     float sdrWhiteScale;
     float isHdr;
@@ -46,7 +20,7 @@ float4 main(float4 pos : SV_POSITION, float2 texCoord : TEXCOORD) : SV_Target {
 )";
 
 // 彩色掩码光标着色器：直接从 scene_texture 读取干净底图，支持替换与按位异或。
-const std::string CURSOR_MASKED_PIXEL_SHADER = R"(
+inline const std::string CURSOR_MASKED_PIXEL_SHADER = R"(
 cbuffer CursorConstants : register(b0) {
     float sdrWhiteScale;
     float isHdr;
@@ -82,7 +56,7 @@ float4 main(float4 pos : SV_POSITION, float2 texCoord : TEXCOORD) : SV_Target {
 )";
 
 // 单色反色光标着色器（如 I-beam）：R=AND 掩码，G=XOR 掩码。
-const std::string CURSOR_MONOCHROME_PIXEL_SHADER = R"(
+inline const std::string CURSOR_MONOCHROME_PIXEL_SHADER = R"(
 cbuffer CursorConstants : register(b0) {
     float sdrWhiteScale;
     float isHdr;
@@ -120,4 +94,4 @@ float4 main(float4 pos : SV_POSITION, float2 texCoord : TEXCOORD) : SV_Target {
 }
 )";
 
-}  // namespace features::overlay::shaders
+}  // namespace features::overlay::modes::virtual_display::cursor_shaders

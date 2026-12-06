@@ -22,7 +22,6 @@
 
 namespace features::overlay {
 
-// 切换叠加层功能
 auto toggle_overlay(core::AppState& state) -> void {
   bool is_enabled = state.overlay->enabled;
 
@@ -40,6 +39,7 @@ auto toggle_overlay(core::AppState& state) -> void {
                                              state.i18n->texts["message.window_not_found"]);
       return;
     }
+
     auto monitor_info = features::window_control::resolve_working_monitor(state);
     if (!monitor_info) {
       core::notifications::show_notification(
@@ -47,16 +47,18 @@ auto toggle_overlay(core::AppState& state) -> void {
           state.i18n->texts["message.overlay_start_failed"] + monitor_info.error());
       return;
     }
-    state.overlay->enabled = true;
 
-    // 用户想启用叠加层
-    // 预览窗与叠加层互斥，若预览窗运行则先关闭
+    state.overlay->enabled = true;
+    state.overlay->use_letterbox_mode = (state.letterbox && state.letterbox->enabled);
+
+    // 预览窗与叠加层互斥，若预览窗运行则先关闭。
     if (state.preview && state.preview->running.load(std::memory_order_acquire)) {
       features::preview::stop_preview(state);
       core::notifications::show_notification(state, state.i18n->texts["label.app_name"],
                                              state.i18n->texts["message.preview_overlay_conflict"]);
     }
-    // 如果启用了黑边模式，关闭黑边窗口
+
+    // 叠加层接管黑边呈现，先关闭独立的黑边窗口。
     if (state.letterbox->enabled) {
       if (auto result = features::letterbox::shutdown(state); !result) {
         Logger().error("Failed to shutdown letterbox: {}", result.error());
@@ -65,13 +67,13 @@ auto toggle_overlay(core::AppState& state) -> void {
 
     // 虚拟屏模式下，若游戏当前已超过展示屏，先把虚拟屏调整到合适模式并迁入游戏窗口。
     bool moved_to_virtual_display = false;
-    if (features::overlay::is_virtual_display_mode_enabled(state)) {
-      auto dimensions = features::overlay::geometry::get_window_dimensions(*target_window);
+    if (is_virtual_display_mode_enabled(state)) {
+      auto dimensions = geometry::get_window_dimensions(*target_window);
       const int screen_w = utils::display::rect_width(monitor_info->monitor_rect);
       const int screen_h = utils::display::rect_height(monitor_info->monitor_rect);
-      if (dimensions && features::overlay::geometry::should_use_overlay(
-                            dimensions->first, dimensions->second, screen_w, screen_h)) {
-        auto virtual_monitor = features::overlay::prepare_virtual_display_for_size(
+      if (dimensions &&
+          geometry::should_use_overlay(dimensions->first, dimensions->second, screen_w, screen_h)) {
+        auto virtual_monitor = prepare_virtual_display_for_size(
             state, *monitor_info, dimensions->first, dimensions->second);
         if (!virtual_monitor) {
           Logger().error("Failed to prepare virtual display for overlay: {}",
@@ -96,7 +98,7 @@ auto toggle_overlay(core::AppState& state) -> void {
             !move_result) {
           Logger().error("Failed to move target window to virtual display: {}",
                          move_result.error());
-          features::overlay::restore_virtual_display_if_needed(state);
+          restore_virtual_display_if_needed(state);
           state.overlay->enabled = false;
           core::notifications::show_notification(
               state, state.i18n->texts["label.app_name"],
@@ -107,16 +109,15 @@ auto toggle_overlay(core::AppState& state) -> void {
       }
     }
 
-    if (auto result = features::overlay::start_overlay(state, *target_window, *monitor_info);
-        !result) {
+    if (auto result = start_overlay(state, *target_window, *monitor_info); !result) {
       Logger().error("Failed to start overlay: {}", result.error());
       if (moved_to_virtual_display) {
-        if (auto dimensions = features::overlay::geometry::get_window_dimensions(*target_window)) {
+        if (auto dimensions = geometry::get_window_dimensions(*target_window)) {
           [[maybe_unused]] auto move_back = features::window_control::apply_window_transform(
               state, *target_window, {dimensions->first, dimensions->second}, *monitor_info,
               {.activate_window = false});
         }
-        features::overlay::restore_virtual_display_if_needed(state);
+        restore_virtual_display_if_needed(state);
       }
       state.overlay->enabled = false;
       core::notifications::show_notification(
@@ -126,9 +127,8 @@ auto toggle_overlay(core::AppState& state) -> void {
   } else {
     // 停止不依赖当前屏幕设置，显示器断开后仍可关闭叠加层。
     state.overlay->enabled = false;
-    features::overlay::stop_overlay(state);
+    stop_overlay(state);
 
-    // 如果启用了黑边模式，重新显示黑边窗口
     if (state.letterbox->enabled) {
       std::wstring window_title = utils::string::FromUtf8(state.settings->raw.window.target_title);
       auto target_window = features::window_control::find_target_window(window_title);

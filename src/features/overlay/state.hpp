@@ -6,25 +6,17 @@
 
 namespace features::overlay {
 
-// 叠加层完整状态
+// 叠加层完整状态，按生命周期分为三层：
+// 1. host：跨会话复用的窗口与 D3D/WGC 宿主资源（停机后 3 秒延迟清理）
+// 2. session：单次运行的会话态（停机时统一清零）
+// 3. virtual_display_env：虚拟屏分辨率快照（跨越窗口缩小迁回的短暂过渡期）
 struct OverlayState {
-  WindowState window;
-  RenderingState rendering;
-  CaptureState capture_state;
-  InteractionState interaction;
-  ThreadState threads;
-  OverlayMode mode = OverlayMode::MoveWindow;
-  VirtualDisplayState virtual_display;
-  bool enable_hdr = false;
+  bool enabled = false;             // 用户是否启用叠加层模式
+  bool use_letterbox_mode = false;  // 是否以全屏黑边模式呈现
 
-  std::condition_variable frame_available;
-
-  // 状态标志
-  bool enabled = false;                                // 用户是否启用叠加层模式
-  std::atomic<bool> running = false;                   // 叠加层是否实际在运行
-  std::atomic<bool> is_transforming = false;           // 窗口变换流程进行中
-  std::atomic<bool> freeze_rendering = false;          // 冻结渲染（保持最后一帧）
-  std::atomic<bool> freeze_after_first_frame = false;  // 首帧渲染后自动冻结
+  HostState host;
+  SessionState session;
+  VirtualDisplayEnv virtual_display_env;
 };
 
 }  // namespace features::overlay

@@ -49,7 +49,7 @@ auto toggle_preview(core::AppState& state) -> void {
     // 预览窗与叠加层互斥：以 overlay->enabled（与浮动窗菜单勾选）为准
     if (state.overlay->enabled) {
       state.overlay->enabled = false;
-      if (state.overlay->running.load(std::memory_order_acquire)) {
+      if (features::overlay::is_running(state)) {
         features::overlay::stop_overlay(state);
       }
       // 从叠加层切换到预览时，恢复独立黑边窗口。
