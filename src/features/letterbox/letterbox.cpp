@@ -2,6 +2,7 @@
 
 #include "vendor/std.hpp"
 
+#include "vendor/wil.hpp"
 #include "vendor/windows.hpp"
 #include "vendor/windows/dwmapi.hpp"
 
@@ -12,8 +13,8 @@
 
 namespace features::letterbox {
 
-// 全局状态指针，用于钩子回调
-core::AppState* g_app_state = nullptr;
+// 仅在 event_thread 内有效，避免全局状态指针跨线程共享
+thread_local core::AppState* t_event_app_state = nullptr;
 
 // 检查是否需要显示letterbox（相对工作显示器判断）
 auto needs_letterbox(HWND target_window, const utils::display::MonitorInfo& working_monitor)
@@ -253,7 +254,7 @@ LRESULT CALLBACK message_wnd_proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM
 
   switch (message) {
     case WM_TARGET_WINDOW_FOREGROUND: {
-      if (!IsWindowVisible(hwnd)) {
+      if (!IsWindowVisible(state->letterbox->window_handle)) {
         [[maybe_unused]] auto result = restore_visibility(*state);
       } else {
         [[maybe_unused]] auto result = update_position(*state);
@@ -275,41 +276,58 @@ LRESULT CALLBACK message_wnd_proc(HWND hwnd, UINT message, WPARAM wParam, LPARAM
   return DefWindowProc(hwnd, message, wParam, lParam);
 }
 
-void CALLBACK win_event_proc(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG idObject,
-                             LONG idChild, DWORD idEventThread, DWORD dwmsEventTime) {
-  // 使用全局状态指针替代窗口属性
-  auto* state = g_app_state;
-
-  if (!state || !state->letterbox->event_thread.joinable() || !state->letterbox->message_window) {
+void CALLBACK win_event_proc(HWINEVENTHOOK /*hook*/, DWORD event, HWND hwnd, LONG idObject,
+                             LONG idChild, DWORD /*idEventThread*/, DWORD /*dwmsEventTime*/) {
+  auto* state = t_event_app_state;
+  if (!state || !state->letterbox->message_window) {
     return;
   }
 
   auto& letterbox = *state->letterbox;
 
   // 只处理与目标窗口相关的事件
-  if (hwnd == letterbox.target_window) {
-    switch (event) {
-      case EVENT_SYSTEM_FOREGROUND:
-        PostMessage(letterbox.message_window, WM_TARGET_WINDOW_FOREGROUND, 0, 0);
-        break;
+  if (hwnd != letterbox.target_window) {
+    return;
+  }
 
-      case EVENT_SYSTEM_MINIMIZESTART:
-        PostMessage(letterbox.message_window, WM_HIDE_LETTERBOX, 0, 0);
-        break;
+  switch (event) {
+    case EVENT_SYSTEM_FOREGROUND:
+      PostMessage(letterbox.message_window, WM_TARGET_WINDOW_FOREGROUND, 0, 0);
+      break;
 
-      case EVENT_OBJECT_DESTROY:
+    case EVENT_SYSTEM_MINIMIZESTART:
+      PostMessage(letterbox.message_window, WM_HIDE_LETTERBOX, 0, 0);
+      break;
+
+    case EVENT_OBJECT_DESTROY:
+      if (idObject == OBJID_WINDOW && idChild == CHILDID_SELF) {
         PostMessage(letterbox.message_window, WM_HIDE_LETTERBOX, 0, 0);
-        break;
-    }
+      }
+      break;
   }
 }
 
-auto event_thread_proc(core::AppState& state, std::stop_token stoken, const LetterboxConfig& config)
-    -> void {
+auto unhook_all_events(LetterboxState& letterbox) -> void {
+  if (letterbox.foreground_hook) {
+    UnhookWinEvent(letterbox.foreground_hook);
+    letterbox.foreground_hook = nullptr;
+  }
+  if (letterbox.minimize_hook) {
+    UnhookWinEvent(letterbox.minimize_hook);
+    letterbox.minimize_hook = nullptr;
+  }
+  if (letterbox.destroy_hook) {
+    UnhookWinEvent(letterbox.destroy_hook);
+    letterbox.destroy_hook = nullptr;
+  }
+}
+
+auto event_thread_proc(core::AppState& state, std::stop_token stoken,
+                       const LetterboxConfig& /*config*/) -> void {
   auto& letterbox = *state.letterbox;
 
-  // 保存线程ID
-  letterbox.event_thread_id = GetCurrentThreadId();
+  t_event_app_state = &state;
+  auto tls_guard = wil::scope_exit([]() { t_event_app_state = nullptr; });
 
   // 注册消息窗口类
   WNDCLASSEX wcMessage = {0};
@@ -321,54 +339,61 @@ auto event_thread_proc(core::AppState& state, std::stop_token stoken, const Lett
   if (!RegisterClassEx(&wcMessage)) {
     return;
   }
+  auto class_guard = wil::scope_exit([&letterbox]() {
+    UnregisterClass(L"SpinningMomoLetterboxMessageClass", letterbox.instance);
+  });
 
-  // 创建消息窗口
+  // 创建消息窗口（同时为本线程建立消息队列）
   letterbox.message_window =
       CreateWindowExW(0, L"SpinningMomoLetterboxMessageClass", L"LetterboxMessage", WS_OVERLAPPED,
                       0, 0, 0, 0, HWND_MESSAGE, nullptr, letterbox.instance, &state);
 
   if (!letterbox.message_window) {
-    UnregisterClass(L"SpinningMomoLetterboxMessageClass", letterbox.instance);
+    return;
+  }
+
+  letterbox.event_thread_id.store(GetCurrentThreadId(), std::memory_order_release);
+  auto window_guard = wil::scope_exit([&letterbox]() {
+    letterbox.event_thread_id.store(0, std::memory_order_release);
+    if (letterbox.message_window) {
+      DestroyWindow(letterbox.message_window);
+      letterbox.message_window = nullptr;
+    }
+  });
+
+  if (stoken.stop_requested()) {
     return;
   }
 
   // 关联消息窗口与状态
   SetWindowLongPtr(letterbox.message_window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
 
-  // 获取目标窗口进程ID
+  // 按需订阅三个精确 WinEvent，避免大区间订阅带来的无关事件唤醒
+  auto hook_guard = wil::scope_exit([&letterbox]() { unhook_all_events(letterbox); });
   if (letterbox.target_window) {
     GetWindowThreadProcessId(letterbox.target_window, &letterbox.target_process_id);
 
-    // 设置窗口事件钩子
-    g_app_state = &state;
-    letterbox.event_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_DESTROY, NULL,
-                                           win_event_proc, letterbox.target_process_id, 0,
-                                           WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    if (!letterbox.event_hook) {
-      g_app_state = nullptr;
-    }
+    const DWORD flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+    letterbox.foreground_hook =
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, win_event_proc,
+                        letterbox.target_process_id, 0, flags);
+    letterbox.minimize_hook =
+        SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, nullptr,
+                        win_event_proc, letterbox.target_process_id, 0, flags);
+    letterbox.destroy_hook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_DESTROY, nullptr,
+                                             win_event_proc, letterbox.target_process_id, 0, flags);
   }
 
   // 消息循环
-  MSG msg;
-  while (!stoken.stop_requested() && GetMessage(&msg, NULL, 0, 0)) {
+  MSG msg{};
+  while (!stoken.stop_requested()) {
+    BOOL result = GetMessage(&msg, nullptr, 0, 0);
+    if (result <= 0) {
+      break;
+    }
     TranslateMessage(&msg);
     DispatchMessage(&msg);
   }
-
-  // 清理资源
-  if (letterbox.event_hook) {
-    UnhookWinEvent(letterbox.event_hook);
-    letterbox.event_hook = nullptr;
-  }
-  g_app_state = nullptr;
-
-  if (letterbox.message_window) {
-    DestroyWindow(letterbox.message_window);
-    letterbox.message_window = nullptr;
-  }
-
-  UnregisterClass(L"SpinningMomoLetterboxMessageClass", letterbox.instance);
 }
 
 // 启动事件监听
@@ -408,15 +433,10 @@ auto stop_event_monitoring(core::AppState& state) -> std::expected<void, std::st
 
   if (letterbox.event_thread.joinable()) {
     letterbox.event_thread.request_stop();
-    if (letterbox.event_thread_id != 0) {
-      PostThreadMessage(letterbox.event_thread_id, WM_QUIT, 0, 0);
+    if (DWORD tid = letterbox.event_thread_id.load(std::memory_order_acquire); tid != 0) {
+      PostThreadMessage(tid, WM_QUIT, 0, 0);
     }
     letterbox.event_thread.join();
-  }
-
-  if (letterbox.event_hook) {
-    UnhookWinEvent(letterbox.event_hook);
-    letterbox.event_hook = nullptr;
   }
 
   return {};

@@ -124,8 +124,13 @@ auto post_transform_actions(core::AppState& state, HWND target_window,
 
   features::overlay::finish_window_transform(state, target_window, monitor_info);
 
-  // 重启 letterbox
-  if (!features::overlay::is_running(state) && state.letterbox->enabled) {
+  // 独立黑边窗与叠加层互斥：叠加层运行时必须关闭独立黑边窗，避免残留在叠加层后方。
+  if (features::overlay::is_running(state)) {
+    if (auto letterbox_result = features::letterbox::shutdown(state); !letterbox_result) {
+      Logger().error("Failed to shutdown letterbox while overlay is running: {}",
+                     letterbox_result.error());
+    }
+  } else if (state.letterbox->enabled) {
     auto letterbox_result = features::letterbox::show(state, target_window, monitor_info);
     if (!letterbox_result) {
       Logger().error("Failed to restart letterbox after window transform: {}",

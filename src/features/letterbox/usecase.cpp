@@ -71,8 +71,13 @@ auto toggle_letterbox(core::AppState& state) -> void {
                                                 "Settings updated via letterbox toggle");
   }
 
-  // 叠加层正在运行时由叠加层原地接管黑边，无需操作独立黑边窗口。
+  // 叠加层正在运行时由叠加层原地接管黑边；关闭黑边时额外确保独立黑边窗也已彻底关闭。
   if (overlay_running) {
+    if (is_enabled) {
+      if (auto result = features::letterbox::shutdown(state); !result) {
+        Logger().error("Failed to shutdown letterbox: {}", result.error());
+      }
+    }
     return;
   }
 
