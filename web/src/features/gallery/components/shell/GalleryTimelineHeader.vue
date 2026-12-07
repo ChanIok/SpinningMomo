@@ -26,15 +26,15 @@ const emit = defineEmits<{
   (e: 'selectGroup', payload: { startIndex?: number; endIndex?: number }): void
 }>()
 
-const isBadgeInteractive = computed(() => {
+const isGroupInteractive = computed(() => {
   if (props.compact) {
     return props.isMultiSelect
   }
   return true
 })
 
-function handleBadgeClick() {
-  if (!isBadgeInteractive.value) {
+function handleGroupClick() {
+  if (!isGroupInteractive.value) {
     return
   }
   emit('selectGroup', { startIndex: props.startIndex, endIndex: props.endIndex })
@@ -149,18 +149,19 @@ const badgeText = computed(() => {
   return t('gallery.details.itemCount', { count: props.count })
 })
 
+const groupSelectionLabel = computed(() => {
+  const action = props.isAllSelected
+    ? t('gallery.timeline.deselectAll')
+    : t('gallery.timeline.selectAll')
+  return `${headerDisplay.value.primary} ${action}`
+})
+
 const badgeVariantClass = computed(() => {
   if (props.isAllSelected) {
-    return 'bg-foreground text-background font-medium hover:bg-foreground/90'
+    return 'bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent/80'
   }
 
-  // 紧凑模式多选状态下，赋予实体浅灰胶囊背景以提供明确的可点击感
-  if (props.compact && props.isMultiSelect) {
-    return 'bg-muted text-foreground font-medium hover:bg-muted/80'
-  }
-
-  // 桌面端保持轻量 Ghost 风格
-  return 'bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground'
+  return 'bg-transparent text-sidebar-foreground hover:bg-sidebar-hover hover:text-sidebar-accent-foreground'
 })
 </script>
 
@@ -168,36 +169,53 @@ const badgeVariantClass = computed(() => {
   <div
     :data-timeline-header="props.kind"
     class="flex items-center justify-between gap-3"
-    :class="props.compact ? 'h-9 px-4' : 'h-11 px-1'"
+    :class="props.compact ? 'h-9 pr-4 pl-2' : 'h-11 pr-1'"
   >
     <h2
       class="flex min-w-0 items-center text-foreground select-none"
       :class="props.compact ? 'text-sm' : 'text-base'"
     >
-      <span class="truncate">{{ headerDisplay.primary }}</span>
-      <template v-if="headerDisplay.secondary">
-        <span
-          class="mx-2 inline-block shrink-0 bg-border"
-          :class="props.compact ? 'h-3 w-px' : 'h-3.5 w-px'"
-          aria-hidden="true"
-        />
-        <span class="shrink-0 text-xs text-foreground/80 sm:text-sm">
-          {{ headerDisplay.secondary }}
-        </span>
-      </template>
+      <component
+        :is="isGroupInteractive ? 'button' : 'span'"
+        :type="isGroupInteractive ? 'button' : undefined"
+        :aria-label="isGroupInteractive ? groupSelectionLabel : undefined"
+        class="flex min-w-0 items-center rounded-md px-2 py-1 text-left transition-colors duration-200 ease-out"
+        :class="
+          isGroupInteractive
+            ? 'group/date-header cursor-pointer outline-none hover:bg-sidebar-hover hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset'
+            : ''
+        "
+        @click.stop="handleGroupClick"
+      >
+        <span class="truncate">{{ headerDisplay.primary }}</span>
+        <template v-if="headerDisplay.secondary">
+          <span
+            class="mx-2 inline-block shrink-0 bg-border"
+            :class="props.compact ? 'h-3 w-px' : 'h-3.5 w-px'"
+            aria-hidden="true"
+          />
+          <span
+            class="shrink-0 text-xs text-foreground/80 transition-colors duration-200 ease-out group-hover/date-header:text-sidebar-accent-foreground sm:text-sm"
+          >
+            {{ headerDisplay.secondary }}
+          </span>
+        </template>
+      </component>
     </h2>
     <button
-      v-if="isBadgeInteractive"
+      v-if="isGroupInteractive"
       type="button"
-      class="flex shrink-0 cursor-pointer items-center justify-center rounded-full px-2 py-1 text-xs transition-colors select-none"
+      class="flex shrink-0 cursor-pointer items-center justify-center rounded-full px-2 py-1 text-xs font-medium transition-colors duration-200 ease-out outline-none select-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-offset-2"
       :class="badgeVariantClass"
-      @click.stop="handleBadgeClick"
+      :aria-label="groupSelectionLabel"
+      :aria-pressed="props.isAllSelected"
+      @click.stop="handleGroupClick"
     >
       {{ badgeText }}
     </button>
     <span
       v-else
-      class="flex shrink-0 cursor-default items-center justify-center rounded-full bg-transparent px-2 py-1 text-xs text-muted-foreground select-none"
+      class="flex shrink-0 cursor-default items-center justify-center rounded-full bg-transparent px-2 py-1 text-xs font-medium text-sidebar-foreground select-none"
     >
       {{ badgeText }}
     </span>

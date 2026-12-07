@@ -5,6 +5,7 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
+  ListTodo,
   LoaderCircle,
   MoreHorizontal,
   Star,
@@ -28,7 +29,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { MobileDrawer } from '@/components/ui/mobile-drawer'
 import { useButtonActivation } from '../../composables/useButtonActivation'
-import { useGalleryAssetActions, useGalleryData } from '../../composables'
+import { useGalleryAssetActions, useGalleryData, useGallerySelection } from '../../composables'
 import { useGalleryStore } from '../../store'
 import { galleryApi } from '../../api'
 import TagSelectorPopover from '../tags/TagSelectorPopover.vue'
@@ -55,7 +56,9 @@ const { toast } = useToast()
 const store = useGalleryStore()
 const activation = useButtonActivation()
 const assetActions = useGalleryAssetActions()
+const { isSingleSelection, canCopyTags, canPasteTags } = assetActions
 const galleryData = useGalleryData()
+const gallerySelection = useGallerySelection()
 
 const ratingSheetOpen = ref(false)
 const tagSheetOpen = ref(false)
@@ -63,6 +66,7 @@ const moreSheetOpen = ref(false)
 const tagIds = ref<number[]>([])
 const isTogglingTag = ref(false)
 const isDownloading = ref(false)
+const isSelectingAll = ref(false)
 const downloadConfirmationOpen = ref(false)
 const pendingDownloadIds = ref<number[]>([])
 
@@ -70,6 +74,19 @@ const LARGE_DOWNLOAD_CONFIRMATION_THRESHOLD = 100
 const RATING_OPTIONS = [0, 1, 2, 3, 4, 5] as const
 
 const selectedCount = computed(() => store.selectedCount)
+const isGalleryMultiSelect = computed(
+  () => store.selection.mode === 'multi-select' && !store.lightbox.isOpen
+)
+const isAllSelected = computed(
+  () => store.totalCount > 0 && gallerySelection.isRangeAllSelected(0, store.totalCount)
+)
+const canSelectAll = computed(
+  () =>
+    isGalleryMultiSelect.value &&
+    store.totalCount > 0 &&
+    !isAllSelected.value &&
+    !isSelectingAll.value
+)
 const selectedAssets = computed(() => {
   const selectedIdSet = store.selection.selectedIds
   const assets = [] as {
@@ -191,7 +208,8 @@ const allSelectedRejected = computed(
 )
 const canUseLocalFileSystem = computed(() => isLocalAccess())
 const downloadAssetIds = computed(() => {
-  if (assetActions.selectedAssetIds.value.length > 0) {
+  // 缩略图多选只作用于选择集，暗房才允许回退到当前资产。
+  if (assetActions.selectedAssetIds.value.length > 0 || isGalleryMultiSelect.value) {
     return assetActions.selectedAssetIds.value
   }
 
@@ -203,6 +221,20 @@ function closeActionSheet() {
   ratingSheetOpen.value = false
   tagSheetOpen.value = false
   moreSheetOpen.value = false
+}
+
+async function handleSelectAll() {
+  if (!canSelectAll.value) {
+    return
+  }
+
+  closeActionSheet()
+  isSelectingAll.value = true
+  try {
+    await gallerySelection.selectAllCurrentQuery()
+  } finally {
+    isSelectingAll.value = false
+  }
 }
 
 function openRatingSheet() {
@@ -512,14 +544,16 @@ async function handleDownload() {
       <Button
         variant="ghost"
         class="h-13 min-w-0 flex-col gap-1 rounded-xl px-1 text-xs text-foreground transition-colors hover:bg-black/10 active:bg-black/15 disabled:opacity-40 dark:hover:bg-white/10 dark:active:bg-white/15"
-        :disabled="selectedCount === 0"
+        :disabled="selectedCount === 0 && !isGalleryMultiSelect"
+        :aria-busy="isSelectingAll"
         @pointerdown="activation.onPointerDown"
         @pointermove="activation.onPointerMove"
         @pointerup="activation.onPointerUp($event, () => (moreSheetOpen = true), true)"
         @pointercancel="activation.onPointerCancel"
         @click="activation.onClick($event, () => (moreSheetOpen = true))"
       >
-        <MoreHorizontal class="size-5" :stroke-width="1.5" />
+        <LoaderCircle v-if="isSelectingAll" class="size-5 animate-spin" :stroke-width="1.5" />
+        <MoreHorizontal v-else class="size-5" :stroke-width="1.5" />
         <span>{{ t('gallery.mobile.actions.more') }}</span>
       </Button>
     </div>
@@ -614,15 +648,28 @@ async function handleDownload() {
     :open="moreSheetOpen"
     side="bottom"
     :z-index="110"
+    :aria-label="t('gallery.mobile.sheet.moreTitle')"
     class="max-h-[86vh] overflow-y-auto rounded-t-2xl pt-2 supports-[height:100dvh]:max-h-[86dvh]"
     @close="moreSheetOpen = false"
   >
     <div class="grid gap-1 px-4 pb-4">
       <Button
+        v-if="isGalleryMultiSelect"
+        variant="ghost"
+        class="h-12 justify-start gap-3 px-3"
+        :disabled="!canSelectAll"
+        :aria-busy="isSelectingAll"
+        @click="handleSelectAll"
+      >
+        <LoaderCircle v-if="isSelectingAll" class="size-5 animate-spin" />
+        <ListTodo v-else class="size-5" />
+        {{ t('gallery.contextMenu.selection.selectAll') }}
+      </Button>
+      <Button
         v-if="canUseLocalFileSystem"
         variant="ghost"
         class="h-12 justify-start gap-3 px-3"
-        :disabled="!assetActions.isSingleSelection"
+        :disabled="!isSingleSelection"
         @click="handleOpenAssetDefault"
       >
         <ExternalLink class="size-5" />
@@ -632,7 +679,7 @@ async function handleDownload() {
         v-if="canUseLocalFileSystem"
         variant="ghost"
         class="h-12 justify-start gap-3 px-3"
-        :disabled="!assetActions.isSingleSelection"
+        :disabled="!isSingleSelection"
         @click="handleRevealAssetInExplorer"
       >
         <FolderOpen class="size-5" />
@@ -642,19 +689,25 @@ async function handleDownload() {
         v-if="canUseLocalFileSystem"
         variant="ghost"
         class="h-12 justify-start gap-3 px-3"
+        :disabled="selectedCount === 0"
         @click="handleCopyAssetsToClipboard"
       >
         <Copy class="size-5" />
         {{ t('gallery.contextMenu.copyFiles.label') }}
       </Button>
-      <Button variant="ghost" class="h-12 justify-start gap-3 px-3" @click="handleMoveToFolder">
+      <Button
+        variant="ghost"
+        class="h-12 justify-start gap-3 px-3"
+        :disabled="selectedCount === 0"
+        @click="handleMoveToFolder"
+      >
         <FolderOpen class="size-5" />
         {{ t('gallery.contextMenu.moveToFolder.label') }}
       </Button>
       <Button
         variant="ghost"
         class="h-12 justify-start gap-3 px-3"
-        :disabled="!assetActions.canCopyTags"
+        :disabled="!canCopyTags"
         @click="handleCopyTags"
       >
         <Tag class="size-5" />
@@ -663,7 +716,7 @@ async function handleDownload() {
       <Button
         variant="ghost"
         class="h-12 justify-start gap-3 px-3"
-        :disabled="!assetActions.canPasteTags"
+        :disabled="!canPasteTags"
         @click="handlePasteTags"
       >
         <Tag class="size-5" />
@@ -672,6 +725,7 @@ async function handleDownload() {
       <Button
         variant="ghost"
         class="h-12 justify-start gap-3 px-3 text-destructive hover:text-destructive"
+        :disabled="selectedCount === 0"
         @click="handleDelete"
       >
         <Trash2 class="size-5" />

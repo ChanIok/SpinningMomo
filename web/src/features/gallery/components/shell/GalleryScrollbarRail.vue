@@ -564,7 +564,7 @@ onUnmounted(() => {
 }
 
 .timeline-hover-label {
-  background-color: var(--timeline-surface);
+  background-color: var(--popover);
   color: var(--timeline-surface-foreground);
 }
 
