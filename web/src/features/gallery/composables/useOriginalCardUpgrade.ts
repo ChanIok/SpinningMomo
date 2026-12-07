@@ -299,9 +299,11 @@ export function useOriginalCardUpgrade(options: UseOriginalCardUpgradeOptions) {
 
           const blobUrl = URL.createObjectURL(blob)
           await new Promise<void>((resolve, reject) => {
+            const probe = new Image()
             const onAbort = () => {
-              img.onload = null
-              img.onerror = null
+              probe.onload = null
+              probe.onerror = null
+              probe.src = ''
               reject(new DOMException('Aborted', 'AbortError'))
             }
             if (abortController.signal.aborted) {
@@ -310,7 +312,6 @@ export function useOriginalCardUpgrade(options: UseOriginalCardUpgradeOptions) {
             }
             abortController.signal.addEventListener('abort', onAbort, { once: true })
 
-            const probe = new Image()
             probe.decoding = 'async'
             probe.onload = () => {
               abortController.signal.removeEventListener('abort', onAbort)

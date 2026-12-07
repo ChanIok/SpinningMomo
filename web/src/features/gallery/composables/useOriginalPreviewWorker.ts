@@ -1,5 +1,5 @@
 const MAX_CONCURRENT_ORIGINAL_PREVIEW_JOBS = 2
-const ORIGINAL_PREVIEW_OUTPUT_QUALITY = 1
+const ORIGINAL_PREVIEW_OUTPUT_QUALITY = 0.95
 
 interface GenerateOriginalPreviewWorkerMessage {
   type: 'generate'

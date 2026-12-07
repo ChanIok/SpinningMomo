@@ -70,8 +70,9 @@ async function generateOriginalPreview(message: GenerateOriginalPreviewMessage) 
 
       assertRequestActive(message.id)
 
+      // 卡片升级为临时展示图，不要求透明通道；JPEG 编码和主线程二次解码都显著快于 WebP。
       const previewBlob = await canvas.convertToBlob({
-        type: 'image/webp',
+        type: 'image/jpeg',
         quality: message.quality,
       })
 
