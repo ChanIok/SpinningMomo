@@ -41,17 +41,11 @@ const originalUrl = ref('')
 // 新目标先在独立图层准备；解码完成后同步显示新预览、隐藏旧画面。
 const pendingDisplayRequest = shallowRef<LightboxImageRequest | null>(null)
 const pendingPreviewReady = ref(false)
+// 冻结本次切图准备阶段使用的预览 URL，避免后台原图就绪时中途改写 pending <img> 的 src。
+const pendingVisualUrl = ref('')
 const pendingPreviewVisible = computed(
   () => pendingDisplayRequest.value !== null && pendingPreviewReady.value
 )
-const pendingVisualUrl = computed(() => {
-  const request = pendingDisplayRequest.value
-  if (!request) return ''
-  if (shouldUseLightboxTiling(request.asset.width ?? 0, request.asset.height ?? 0)) {
-    return request.thumbnailUrl
-  }
-  return request.original ? request.url : request.thumbnailUrl
-})
 let disposed = false
 let pendingCommitToken = 0
 
@@ -207,11 +201,19 @@ function isTiledRequest(request: LightboxImageRequest) {
   return shouldUseLightboxTiling(request.asset.width ?? 0, request.asset.height ?? 0)
 }
 
-// 计算当前图前后相邻的预加载索引。
+function getTileRequest(request: LightboxImageRequest): LightboxTileRequest {
+  return {
+    url: request.url,
+    width: request.asset.width ?? 0,
+    height: request.asset.height ?? 0,
+  }
+}
+
+// 计算当前图前后相邻的预加载索引；向前翻页优先预热下一张，再补前一张。
 function getTiledNeighborIndexes() {
   const index = store.selection.activeIndex
   if (index === undefined || !store.view.preloadOriginalImagesForLightbox) return []
-  return [index - 1, index + 1].filter((neighbor) => neighbor >= 0 && neighbor < store.totalCount)
+  return [index + 1, index - 1].filter((neighbor) => neighbor >= 0 && neighbor < store.totalCount)
 }
 
 // 读取相邻大图的 URL 和尺寸，供 renderer 复用同一套上传逻辑。
@@ -272,9 +274,48 @@ function applyDisplayState(request: LightboxImageRequest, originalVisible = fals
   displayRequest.value = request
 }
 
+// 目标大图已完整驻留 WebGL 缓存时，直接同步绘制到画布，跳过模糊缩略图和淡出过渡。
+async function commitCachedTiledSwitch(request: LightboxImageRequest) {
+  const token = ++pendingCommitToken
+  const tileRequest = getTileRequest(request)
+  resetImageInteraction()
+  pendingDisplayRequest.value = null
+  pendingPreviewReady.value = false
+  pendingVisualUrl.value = ''
+
+  imageError.value = false
+  autoRecovering.value = false
+  thumbnailOpacityTransition.value = false
+  thumbnailCoverVisible.value = false
+  originalUrl.value = ''
+  originalLoaded.value = true
+  displayRenderMode.value = 'tiled'
+  displayRequest.value = request
+
+  await nextTick()
+  if (token !== pendingCommitToken || !isCurrentDisplay(request)) return
+  syncViewportPosition()
+  if (!tiledRenderer.showCachedNow(tileRequest)) {
+    displayRenderMode.value = 'image'
+    originalLoaded.value = false
+    thumbnailCoverVisible.value = true
+    emit('preview-ready', request, !imageError.value)
+    void revealOriginal(request)
+    return
+  }
+
+  imageLoading.notifyOriginalPresented(request.asset.id, request)
+  emit('preview-ready', request, true)
+  void revealOriginal(request)
+}
+
 // 等待当前缩略图可见后通知 Pager，并开始当前原图接管流程。
 async function commitPreview(request: LightboxImageRequest) {
   if (displayRequest.value && displayRequest.value !== request) {
+    if (isTiledRequest(request) && tiledRenderer.hasCached(getTileRequest(request))) {
+      await commitCachedTiledSwitch(request)
+      return
+    }
     // 切图时先用独立 pending 层准备目标，旧画面暂时不动。
     await preparePendingPreview(request)
     return
@@ -308,13 +349,18 @@ async function preparePendingPreview(request: LightboxImageRequest) {
   const token = ++pendingCommitToken
   resetImageInteraction()
   pendingPreviewReady.value = false
+  pendingVisualUrl.value =
+    !isTiledRequest(request) && request.original ? request.url : request.thumbnailUrl
   pendingDisplayRequest.value = request
 
   await nextTick()
   if (token !== pendingCommitToken || !isCurrentRequest(request)) return
 
   const image = pendingImageRef.value
-  if (!image) return
+  if (!image) {
+    pendingDisplayRequest.value = null
+    return
+  }
   try {
     // pending 图层先完成解码，完成前继续显示上一张。
     await image.decode()
@@ -356,31 +402,39 @@ async function preparePendingPreview(request: LightboxImageRequest) {
 
 // 原图只在服务允许并完成加载后接入画面；底层画面落地后，顶层缩略图淡出。
 let revealingRequest: LightboxImageRequest | null = null
+let preparedTiledRequest: LightboxImageRequest | null = null
 
 // 等待外层预览呈现后，按 tiled 或普通 img 路径接管原图。
 async function revealOriginal(request: LightboxImageRequest) {
   if (revealingRequest === request) return
   revealingRequest = request
   try {
-    // 原图加载必须晚于 preview-presented，避免切图时抢占缩略图资源。
+    // 前台接管必须晚于 preview-presented，保证 Hero 动画和切图过渡不被打断。
     const presented = await imageLoading.waitForPreviewPresented(request)
     if (!presented || !isCurrentDisplay(request)) return
-    if (originalLoaded.value) return
+    if (originalLoaded.value) {
+      // 普通图命中缓存跳过二次挂载时，仍需补齐相邻大图的预热。
+      void prefetchTiledNeighbors(request)
+      return
+    }
     await revealOriginalInternal(request)
   } finally {
     if (revealingRequest === request) revealingRequest = null
   }
 }
 
+// 大图在入场动画或缩略图准备期间提前于后台解码和上传，不等待 preview-presented。
+function startTiledPrepare(request: LightboxImageRequest) {
+  if (!isTiledRequest(request) || preparedTiledRequest === request) return
+  preparedTiledRequest = request
+  void tiledRenderer.prepare(getTileRequest(request))
+}
+
 // 完成当前请求的 tiled 上传或普通原图解码，并淡出缩略图。
 async function revealOriginalInternal(request: LightboxImageRequest) {
   if (isTiledRequest(request)) {
-    const tileRequest: LightboxTileRequest = {
-      url: request.url,
-      width: request.asset.width ?? 0,
-      height: request.asset.height ?? 0,
-    }
-    // tiled renderer 会在内部完成逐块上传和第一帧绘制。
+    const tileRequest = getTileRequest(request)
+    // 若后台 prepare 已完成或跑在半路，show 会直接复用进度并绘制第一帧。
     const result = await tiledRenderer.show(tileRequest)
     if (!isCurrentDisplay(request)) return
     if (result.kind === 'stale') return
@@ -397,13 +451,7 @@ async function revealOriginalInternal(request: LightboxImageRequest) {
 
       thumbnailOpacityTransition.value = thumbnailCoverVisible.value
       thumbnailCoverVisible.value = false
-      await nextTick()
-      await Promise.all(
-        (thumbnailImageRef.value?.getAnimations() ?? []).map((animation) =>
-          animation.finished.catch(() => {})
-        )
-      )
-      if (!isCurrentDisplay(request)) return
+      // 原图画上屏幕后立刻开始预热相邻图，不再白等 150ms 缩略图淡出动画结束。
       imageLoading.notifyOriginalPresented(request.asset.id, request)
       void prefetchTiledNeighbors(request)
       return
@@ -444,15 +492,7 @@ async function revealOriginalInternal(request: LightboxImageRequest) {
 
   thumbnailOpacityTransition.value = thumbnailCoverVisible.value
   thumbnailCoverVisible.value = false
-  await nextTick()
-  // 包括过渡被缩小复原打断的情况，按实际动画结束而不是另设计时器。
-  await Promise.all(
-    (thumbnailImageRef.value?.getAnimations() ?? []).map((animation) =>
-      animation.finished.catch(() => {})
-    )
-  )
-  if (!isCurrentDisplay(request)) return
-  // 真实原图完成接管后才通知加载服务预热邻图。
+  // 原图画上屏幕后立刻通知加载服务预热邻图，不再等待 150ms 缩略图淡出。
   imageLoading.notifyOriginalPresented(request.asset.id, request)
   void prefetchTiledNeighbors(request)
 }
@@ -479,24 +519,37 @@ watch(
     if (!request) {
       if (store.lightbox.isOpen && store.selection.activeIndex !== undefined) return
       // 暗房真正关闭后释放全部 tiled GPU 资源和待处理交接。
+      preparedTiledRequest = null
       tiledRenderer.close()
       resetImageInteraction()
       pendingCommitToken += 1
       pendingDisplayRequest.value = null
+      pendingVisualUrl.value = ''
       displayRequest.value = null
       originalUrl.value = ''
       return
     }
     if (request !== displayRequest.value && pendingDisplayRequest.value !== request) {
-      // 新请求尚未呈现时只更新缓存保留范围，旧画面继续托底。
+      // 新请求尚未呈现时先更新缓存保留范围，并提前在后台启动大图解码上传。
       retainTiledCacheRange(request)
       pendingCommitToken += 1
       pendingDisplayRequest.value = null
+      pendingVisualUrl.value = ''
+      if (isTiledRequest(request)) {
+        startTiledPrepare(request)
+      }
     }
-    if (request.preview === 'loading') return
+    // 暗房内切图时，若目标原图（普通缓存或 WebGL 显存缓存）已经就绪，无需再等缩略图解码。
+    const readyToSwitchImmediately =
+      displayRequest.value !== null &&
+      ((isTiledRequest(request) && tiledRenderer.hasCached(getTileRequest(request))) ||
+        (!isTiledRequest(request) && request.original !== null))
+    if (request.preview === 'loading' && !readyToSwitchImmediately) return
     if (request !== displayRequest.value) {
-      // 缩略图就绪后提交当前预览层。
-      void commitPreview(request)
+      // pending 层已经在准备同一个目标时不再重复进入，避免后台原图就绪打断切图交接。
+      if (pendingDisplayRequest.value !== request) {
+        void commitPreview(request)
+      }
     } else if (request.original && !originalLoaded.value) {
       // 离屏原图后来完成时，尝试让它接管当前显示层。
       void revealOriginal(request)

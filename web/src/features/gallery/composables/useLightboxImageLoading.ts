@@ -41,7 +41,12 @@ interface PendingImage {
 }
 
 const imageLoadingKey: InjectionKey<LightboxImageLoading> = Symbol('lightboxImageLoading')
-const PRELOAD_RANGE = 1
+// 普通图（<= 4K）保留最近 5 张 LRU，并分两梯队并行预热：先 ±1，再 ±2。
+const NORMAL_CACHE_CAPACITY = 5
+const NORMAL_PRELOAD_TIERS: ReadonlyArray<readonly [number, number]> = [
+  [1, -1],
+  [2, -2],
+]
 
 /** 判断暗房原图是否需要走分块渲染路径；普通原图走 <img>，超过阈值交给分块画布。 */
 export function shouldUseLightboxTiling(width: number, height: number): boolean {
@@ -141,10 +146,26 @@ export function provideLightboxImageLoading(): LightboxImageLoading {
     pendingThumbnail = null
   }
 
+  // 将命中的普通原图移到 Map 末尾，维持最近使用顺序。
+  function touchReadyImage(url: string, image: HTMLImageElement) {
+    if (readyImages.has(url)) readyImages.delete(url)
+    readyImages.set(url, image)
+  }
+
+  // 彻底清空普通原图缓存和在途请求，供关闭暗房或卸载时调用。
+  function clearAllImages() {
+    readyImages.clear()
+    for (const task of pendingImages.values()) {
+      task.image.removeAttribute('src')
+    }
+    pendingImages.clear()
+  }
+
   // 按 URL 复用已解码原图，并合并同一 URL 的并发请求。
   function loadOriginal(url: string): Promise<HTMLImageElement> {
     const cached = readyImages.get(url)
     if (cached) {
+      touchReadyImage(url, cached)
       // 已完成解码的原图直接复用，避免再次触发网络和解码。
       return Promise.resolve(cached)
     }
@@ -155,6 +176,7 @@ export function provideLightboxImageLoading(): LightboxImageLoading {
     }
 
     const image = new Image()
+    image.decoding = 'async'
     image.src = url
     const task: PendingImage = {
       image,
@@ -163,7 +185,8 @@ export function provideLightboxImageLoading(): LightboxImageLoading {
         .then(() => {
           if (pendingImages.get(url) === task) {
             // 保留解码结果供实际显示节点和相邻滑动预览复用。
-            readyImages.set(url, image)
+            touchReadyImage(url, image)
+            pruneReadyImages()
           }
           return image
         })
@@ -175,11 +198,19 @@ export function provideLightboxImageLoading(): LightboxImageLoading {
     return task.ready
   }
 
-  // 删除超出当前保留范围的普通原图和未完成请求。
-  function retainImages(urls: Set<string>, pendingUrls: Set<string>) {
+  // 按容量上限淘汰最久未使用的普通原图，保护当前及预热窗口内的图片。
+  function pruneReadyImages(protectedUrls?: Set<string>) {
+    if (readyImages.size <= NORMAL_CACHE_CAPACITY) return
     for (const url of readyImages.keys()) {
-      if (!urls.has(url)) readyImages.delete(url)
+      if (readyImages.size <= NORMAL_CACHE_CAPACITY) break
+      if (protectedUrls?.has(url)) continue
+      readyImages.delete(url)
     }
+  }
+
+  // 删除超出保留范围的在途请求，并按 LRU 容量收口普通原图缓存。
+  function retainImages(protectedUrls: Set<string>, pendingUrls: Set<string>) {
+    pruneReadyImages(protectedUrls)
     for (const [url, task] of pendingImages) {
       if (!pendingUrls.has(url)) {
         pendingImages.delete(url)
@@ -200,36 +231,40 @@ export function provideLightboxImageLoading(): LightboxImageLoading {
     if (token !== rangeToken || !asset || asset.type === 'video') return
 
     const url = galleryApi.getAssetUrl(asset)
-    if (shouldUseLightboxTiling(asset.width ?? 0, asset.height ?? 0)) return
+    if (!url || shouldUseLightboxTiling(asset.width ?? 0, asset.height ?? 0)) return
 
     await loadOriginal(url)
   }
 
-  // 根据当前选择刷新普通原图缓存，并按会话状态启动相邻预热。
+  // 根据当前选择刷新普通原图缓存，并按两梯队启动相邻并行预热。
   function refreshNeighbors() {
     const token = ++rangeToken
     const index = store.selection.activeIndex
     const asset = currentAsset.value
     if (!isActive() || index === undefined || !asset) {
       cancelThumbnail()
-      retainImages(new Set(), new Set())
+      clearAllImages()
       return
     }
 
     const currentUrl = asset.type === 'video' ? '' : galleryApi.getAssetUrl(asset)
-    const urls = new Set(currentUrl ? [currentUrl] : [])
-    const indexes: number[] = []
+    const protectedUrls = new Set(currentUrl ? [currentUrl] : [])
+    const preloadTiers: number[][] = []
+
     if (store.view.preloadOriginalImagesForLightbox) {
-      for (let offset = 1; offset <= PRELOAD_RANGE; offset += 1) {
-        for (const neighbor of [index + offset, index - offset]) {
+      for (const offsets of NORMAL_PRELOAD_TIERS) {
+        const tier: number[] = []
+        for (const offset of offsets) {
+          const neighbor = index + offset
           if (neighbor < 0 || neighbor >= store.totalCount) continue
-          indexes.push(neighbor)
+          tier.push(neighbor)
           const item = store.getAssetAt(neighbor)
-          // 保留范围内已有的原图；是否启动大图解码由 preloadAdjacent 单独决定。
           if (item && item.type !== 'video') {
-            urls.add(galleryApi.getAssetUrl(item))
+            const url = galleryApi.getAssetUrl(item)
+            if (url) protectedUrls.add(url)
           }
         }
+        if (tier.length > 0) preloadTiers.push(tier)
       }
     }
 
@@ -240,18 +275,27 @@ export function provideLightboxImageLoading(): LightboxImageLoading {
       previewPresented &&
       (asset.type === 'video' ||
         (currentVisualReady && (currentOriginalReady || currentUsesTiling)))
-    // 新预览接管前，连目标自身尚在预热的原图也停止，优先把资源让给缩略图。
+
+    // 当前图允许在入场动画期间提前后台解码，因此始终保留 currentUrl 的在途请求。
     retainImages(
-      urls,
-      canPreload ? urls : new Set(previewPresented && currentUrl ? [currentUrl] : [])
+      protectedUrls,
+      canPreload ? protectedUrls : new Set(currentUrl ? [currentUrl] : [])
     )
-    if (canPreload) {
-      // 只有当前画面已经接管后，才把网络和解码资源交给相邻图片。
-      for (const neighbor of indexes) {
-        void preloadAdjacent(neighbor, token).catch((error: unknown) => {
-          if (token === rangeToken) console.warn('Failed to preload lightbox image:', error)
-        })
-      }
+
+    if (canPreload && preloadTiers.length > 0) {
+      // 两梯队并行预热：先 ±1，完成后若未切图再 ±2。
+      void (async () => {
+        for (const tier of preloadTiers) {
+          if (token !== rangeToken || !isActive()) return
+          await Promise.all(
+            tier.map((neighbor) =>
+              preloadAdjacent(neighbor, token).catch((error: unknown) => {
+                if (token === rangeToken) console.warn('Failed to preload lightbox image:', error)
+              })
+            )
+          )
+        }
+      })()
     }
   }
 
@@ -273,7 +317,7 @@ export function provideLightboxImageLoading(): LightboxImageLoading {
     }
   }
 
-  // 在预览接管后加载当前普通原图，并把失败状态绑定到当前请求。
+  // 加载当前普通原图，并把结果或失败状态绑定到当前请求。
   async function loadCurrentOriginal(request: LightboxImageRequest) {
     if (!isCurrent(request)) return null
     try {
@@ -292,27 +336,18 @@ export function provideLightboxImageLoading(): LightboxImageLoading {
     }
   }
 
-  // GalleryLightbox 完成入场和可见帧交接后，标记预览并启动后续加载。
+  // GalleryLightbox 完成入场和可见帧交接后，标记预览已呈现并允许前台切换原图。
   function notifyPreviewPresented(assetId: number, request?: LightboxImageRequest) {
     if (!isActive() || currentAsset.value?.id !== assetId) return
     if (request ? !isCurrent(request) : currentRequest.value !== null) return
     if (previewPresented) return
     previewPresented = true
-    // 唤醒等待当前预览的原图任务。
     previewPresentedRequest = request ?? currentRequest.value
     if (previewPresentedRequest) settlePreviewWaiters(previewPresentedRequest, true)
-    // 普通图片从这里开始加载；大图由 LightboxImage 调用 tiled renderer。
-    if (
-      request &&
-      !request.original &&
-      !shouldUseLightboxTiling(request.asset.width ?? 0, request.asset.height ?? 0)
-    ) {
-      void loadCurrentOriginal(request)
-    }
     refreshNeighbors()
   }
 
-  // 当前图完成实际画面接管后，才允许启动邻图原图预热。
+  // 当前原图画上屏幕后，立刻启动邻图预热。
   function notifyOriginalPresented(assetId: number, request: LightboxImageRequest) {
     if (
       !isActive() ||
@@ -349,9 +384,11 @@ export function provideLightboxImageLoading(): LightboxImageLoading {
 
       const asset = currentAsset.value
       if (!isActive() || !asset || asset.type === 'video') return
+
       // 为新资产创建独立请求，避免快速切回同一资产时复用旧异步状态。
       const url = galleryApi.getAssetUrl(asset)
       const cached = readyImages.get(url) ?? null
+      if (cached) touchReadyImage(url, cached)
       const request = shallowReactive<LightboxImageRequest>({
         asset,
         url,
@@ -364,6 +401,14 @@ export function provideLightboxImageLoading(): LightboxImageLoading {
       currentRequest.value = request
       // 缓存只代表离屏原图就绪；新显示节点解码期间仍需要缩略图托底。
       void prepareThumbnail(request)
+
+      // 普通图立刻在后台并行解码，与入场动画重叠；大图由 LightboxImage 接力 prepare。
+      if (
+        !cached &&
+        !shouldUseLightboxTiling(request.asset.width ?? 0, request.asset.height ?? 0)
+      ) {
+        void loadCurrentOriginal(request)
+      }
     },
     { immediate: true, flush: 'sync' }
   )
@@ -382,6 +427,7 @@ export function provideLightboxImageLoading(): LightboxImageLoading {
 
   const loading: LightboxImageLoading = {
     currentRequest,
+    // 模板渲染期间会读取此方法，必须保持纯只读，不能在读取时修改响应式 Map 触发重渲染。
     getReadyOriginal: (asset) => readyImages.get(galleryApi.getAssetUrl(asset)),
     ensureOriginal: loadCurrentOriginal,
     notifyPreviewPresented,
@@ -393,7 +439,7 @@ export function provideLightboxImageLoading(): LightboxImageLoading {
     disposed = true
     rangeToken += 1
     cancelThumbnail()
-    retainImages(new Set(), new Set())
+    clearAllImages()
     if (previewWaiter) {
       previewWaiter.resolve(false)
       previewWaiter = null

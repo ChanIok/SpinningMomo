@@ -17,7 +17,8 @@ interface StartTileStreamMessage {
   type: 'start'
   id: number
   url: string
-  tileSize: number
+  maxTileEdge: number
+  initialCredits: number
 }
 
 interface AckTileMessage {
@@ -58,13 +59,16 @@ type LightboxTileWorkerResponse =
 
 interface StreamRequest {
   url: string
-  tileSize: number
+  maxTileEdge: number
+  initialCredits: number
   onMeta: (size: LightboxTileSourceSize) => void
   onTile: (tile: LightboxTile) => Promise<void>
 }
 
 interface ActiveRequest {
   id: number
+  inFlightTiles: number
+  workerCompleted: boolean
   resolve: (success: boolean | null) => void
   reject: (error: unknown) => void
   onMeta: (size: LightboxTileSourceSize) => void
@@ -73,7 +77,7 @@ interface ActiveRequest {
 
 /**
  * 一个 renderer 一个 Worker；取消只影响当前 renderer，不会误伤其它调用者。
- * Worker 每次只发送一个 tile，主线程上传完成后才 ack，保证传输背压稳定。
+ * Worker 按有界配额提前切片，主线程每上传完一块即回传 ack，既不空等也不堆内存。
  */
 export function useLightboxTileWorker() {
   let worker: Worker | null = null
@@ -112,7 +116,16 @@ export function useLightboxTileWorker() {
     request.reject(error)
   }
 
-  // 分发 Worker 的尺寸、tile、完成和错误消息，并对每个 tile 回传 ack。
+  // 只有 Worker 发送完所有块且主线程也全部上传完，才算整条流结束。
+  function tryFinishRequest(request: ActiveRequest) {
+    if (activeRequest !== request) return
+    if (!request.workerCompleted || request.inFlightTiles > 0) return
+
+    activeRequest = null
+    request.resolve(true)
+  }
+
+  // 分发 Worker 的尺寸、tile、完成和错误消息，并在每块上传完成后回传 ack。
   function handleWorkerMessage(event: MessageEvent<LightboxTileWorkerResponse>) {
     const response = event.data
     const request = activeRequest
@@ -129,9 +142,9 @@ export function useLightboxTileWorker() {
       }
 
       if (response.type === 'complete') {
-        // Worker 已发送完所有 tile，结束当前流。
-        activeRequest = null
-        request.resolve(true)
+        // Worker 已发完所有块；若主线程队列里还有待传瓦片，等它们上传完再 resolve。
+        request.workerCompleted = true
+        tryFinishRequest(request)
         return
       }
 
@@ -141,6 +154,7 @@ export function useLightboxTileWorker() {
         return
       }
 
+      request.inFlightTiles += 1
       void request
         .onTile({
           x: response.x,
@@ -150,13 +164,16 @@ export function useLightboxTileWorker() {
           bitmap: response.bitmap,
         })
         .then(() => {
-          // 主线程完成 GPU 上传后才允许 Worker 继续生成下一块。
-          if (activeRequest?.id !== response.id || !worker) return
-          worker.postMessage({ type: 'ack', id: response.id } satisfies AckTileMessage)
+          request.inFlightTiles = Math.max(0, request.inFlightTiles - 1)
+          if (activeRequest !== request) return
+          // 主线程消耗完这一块后立刻归还配额，让 Worker 提前切下一块。
+          worker?.postMessage({ type: 'ack', id: response.id } satisfies AckTileMessage)
+          tryFinishRequest(request)
         })
         .catch((error: unknown) => {
+          request.inFlightTiles = Math.max(0, request.inFlightTiles - 1)
           // tile 上传失败时同时中止 Worker，避免它继续等待无效 ack。
-          if (activeRequest?.id !== response.id) return
+          if (activeRequest !== request) return
           worker?.postMessage({ type: 'cancel', id: response.id } satisfies CancelTileStreamMessage)
           rejectActiveRequest(error)
         })
@@ -188,6 +205,8 @@ export function useLightboxTileWorker() {
     const promise = new Promise<boolean | null>((resolve, reject) => {
       activeRequest = {
         id,
+        inFlightTiles: 0,
+        workerCompleted: false,
         resolve,
         reject,
         onMeta: request.onMeta,
@@ -196,12 +215,12 @@ export function useLightboxTileWorker() {
     })
 
     try {
-      // 传递 URL 和 tile 尺寸，真实图片尺寸由 Worker 解码后回报。
       ensureWorker().postMessage({
         type: 'start',
         id,
         url: request.url,
-        tileSize: request.tileSize,
+        maxTileEdge: request.maxTileEdge,
+        initialCredits: request.initialCredits,
       } satisfies StartTileStreamMessage)
     } catch (error) {
       // postMessage 失败时立即拒绝 Promise，不留下悬挂请求。

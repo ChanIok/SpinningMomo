@@ -391,8 +391,9 @@ auto send_chunk_to_uws(std::shared_ptr<StreamContext> ctx, std::shared_ptr<std::
         return true;
       }
 
-      // 发送剩余数据
-      auto remaining = chunk_data->substr(already_sent);
+      // 发送剩余数据（使用 string_view 零拷贝切片，避免背压重试时反复拷贝大块数据）
+      std::string_view remaining(*chunk_data);
+      remaining.remove_prefix(already_sent);
       auto [ok2, done2] = ctx->res->tryEnd(remaining, ctx->response_size);
 
       if (done2) {

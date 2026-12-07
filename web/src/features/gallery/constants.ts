@@ -28,5 +28,8 @@ export const LIGHTBOX_MAX_ZOOM = 5
 /** 暗房原始像素超过 4K 时，改用分块上传，避免一次性提交大纹理。 */
 export const LIGHTBOX_TILE_THRESHOLD_PIXELS = 3840 * 2160
 
-/** 暗房原图分块尺寸；每块约占 16 MB RGBA 像素内存。 */
-export const LIGHTBOX_TILE_SIZE = 2048
+/** 暗房原图分块的最大单边长度；实际按均匀网格切分，8K 会自动均分为 3×2（6 块，每块约 21 MB）。 */
+export const LIGHTBOX_TILE_MAX_EDGE = 3072
+
+/** Worker 最多提前切好并排队的瓦片数，消除主线程与 Worker 互等空帧的同时控制内存峰值。 */
+export const LIGHTBOX_TILE_PREFETCH_CREDITS = 2

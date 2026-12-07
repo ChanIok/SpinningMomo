@@ -10,10 +10,10 @@ namespace core::http_server {
 // ============= 流式传输配置 =============
 
 // 流式传输阈值：超过此大小使用流式传输
-constexpr size_t STREAM_THRESHOLD = 1024 * 1024;  // 1MB
+constexpr size_t STREAM_THRESHOLD = 2 * 1024 * 1024;  // 2MB
 
-// 流式传输块大小
-constexpr size_t STREAM_CHUNK_SIZE = 65536;  // 64KB
+// 流式传输块大小（兼顾大文件跨线程调度次数、TTFB 与并发内存占用）
+constexpr size_t STREAM_CHUNK_SIZE = 512 * 1024;  // 512KB
 
 // 流式传输上下文（完整状态）
 struct StreamContext {

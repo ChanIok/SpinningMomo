@@ -4,7 +4,8 @@ interface StartTileStreamMessage {
   type: 'start'
   id: number
   url: string
-  tileSize: number
+  maxTileEdge: number
+  initialCredits: number
 }
 
 interface AckTileMessage {
@@ -45,20 +46,67 @@ type LightboxTileWorkerResponse =
       error: string
     }
 
+interface TileRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 let activeId = 0
 let activeController: AbortController | null = null
-let pendingAck: (() => void) | null = null
+let availableCredits = 0
+let pendingCreditWaiter: (() => void) | null = null
 
 // 判断消息是否仍属于当前流，旧流的异步结果一律丢弃。
 function isActive(id: number): boolean {
   return id === activeId
 }
 
-// 暂停切片生成，等待主线程完成当前 tile 的 GPU 上传。
-function waitForTileAck(): Promise<void> {
+// 消费一个在途配额；配额用尽时暂停切片，直到主线程上传完一块并回传 ack。
+function acquireTileCredit(id: number): Promise<boolean> {
+  if (!isActive(id)) return Promise.resolve(false)
+  if (availableCredits > 0) {
+    availableCredits -= 1
+    return Promise.resolve(true)
+  }
+
   return new Promise((resolve) => {
-    pendingAck = () => resolve()
+    pendingCreditWaiter = () => {
+      if (!isActive(id) || availableCredits <= 0) {
+        resolve(false)
+        return
+      }
+      availableCredits -= 1
+      resolve(true)
+    }
   })
+}
+
+// 按最大单边长度计算均匀网格，避免出现极窄边角块，同时将 8K 图稳定均分为 6 块。
+function computeUniformTileRects(width: number, height: number, maxTileEdge: number): TileRect[] {
+  const safeMaxEdge = Math.max(1, maxTileEdge)
+  const cols = Math.max(1, Math.ceil(width / safeMaxEdge))
+  const rows = Math.max(1, Math.ceil(height / safeMaxEdge))
+  const stepX = Math.ceil(width / cols)
+  const stepY = Math.ceil(height / rows)
+  const rects: TileRect[] = []
+
+  for (let row = 0; row < rows; row += 1) {
+    const y = row * stepY
+    const tileHeight = Math.min(stepY, height - y)
+    if (tileHeight <= 0) continue
+
+    for (let col = 0; col < cols; col += 1) {
+      const x = col * stepX
+      const tileWidth = Math.min(stepX, width - x)
+      if (tileWidth <= 0) continue
+
+      rects.push({ x, y, width: tileWidth, height: tileHeight })
+    }
+  }
+
+  return rects
 }
 
 // 下载原图并在 Worker 内完成带 EXIF 方向的 bitmap 解码。
@@ -72,11 +120,13 @@ async function loadSourceBitmap(url: string, signal: AbortSignal): Promise<Image
   return createImageBitmap(blob, { imageOrientation: 'from-image' })
 }
 
-// 按实际 bitmap 尺寸逐块生成 ImageBitmap，并用 ack 控制传输背压。
+// 按均匀网格流式切出 ImageBitmap，并用有界配额控制队列深度与内存峰值。
 async function streamTiles(message: StartTileStreamMessage) {
   const controller = new AbortController()
   activeController = controller
   activeId = message.id
+  availableCredits = Math.max(1, message.initialCredits)
+  pendingCreditWaiter = null
 
   try {
     if (!isActive(message.id)) return
@@ -93,35 +143,35 @@ async function streamTiles(message: StartTileStreamMessage) {
         height,
       } satisfies LightboxTileWorkerResponse)
 
-      for (let y = 0; y < height; y += message.tileSize) {
-        for (let x = 0; x < width; x += message.tileSize) {
-          if (!isActive(message.id)) return
+      const rects = computeUniformTileRects(width, height, message.maxTileEdge)
+      for (const rect of rects) {
+        if (!(await acquireTileCredit(message.id))) return
 
-          const tileWidth = Math.min(message.tileSize, width - x)
-          const tileHeight = Math.min(message.tileSize, height - y)
-          // 只生成当前 tile，发送后等待主线程 ack 再继续。
-          const tileBitmap = await createImageBitmap(sourceBitmap, x, y, tileWidth, tileHeight)
+        const tileBitmap = await createImageBitmap(
+          sourceBitmap,
+          rect.x,
+          rect.y,
+          rect.width,
+          rect.height
+        )
 
-          if (!isActive(message.id)) {
-            tileBitmap.close()
-            return
-          }
-
-          self.postMessage(
-            {
-              type: 'tile',
-              id: message.id,
-              x,
-              y,
-              width: tileWidth,
-              height: tileHeight,
-              bitmap: tileBitmap,
-            } satisfies LightboxTileWorkerResponse,
-            [tileBitmap]
-          )
-
-          await waitForTileAck()
+        if (!isActive(message.id)) {
+          tileBitmap.close()
+          return
         }
+
+        self.postMessage(
+          {
+            type: 'tile',
+            id: message.id,
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            bitmap: tileBitmap,
+          } satisfies LightboxTileWorkerResponse,
+          [tileBitmap]
+        )
       }
 
       if (isActive(message.id)) {
@@ -143,19 +193,22 @@ async function streamTiles(message: StartTileStreamMessage) {
     if (activeController === controller) activeController = null
     if (isActive(message.id)) {
       activeId = 0
-      pendingAck = null
+      availableCredits = 0
+      pendingCreditWaiter = null
     }
   }
 }
 
-// 中止当前 fetch 和 ack 等待，让正在运行的流尽快退出。
+// 中止当前 fetch 和配额等待，让正在运行的流尽快退出。
 function cancel(id: number) {
   if (!isActive(id)) return
   activeId = 0
+  availableCredits = 0
   activeController?.abort()
   activeController = null
-  pendingAck?.()
-  pendingAck = null
+  const wake = pendingCreditWaiter
+  pendingCreditWaiter = null
+  wake?.()
 }
 
 self.addEventListener('message', (event: MessageEvent<LightboxTileWorkerMessage>) => {
@@ -168,10 +221,14 @@ self.addEventListener('message', (event: MessageEvent<LightboxTileWorkerMessage>
   }
 
   if (message.type === 'ack') {
-    // 收到主线程 ack 后继续生成下一块。
+    // 主线程消耗完一块 tile 后返还一个配额，驱动 Worker 提前切下一块。
     if (isActive(message.id)) {
-      pendingAck?.()
-      pendingAck = null
+      availableCredits += 1
+      if (pendingCreditWaiter) {
+        const wake = pendingCreditWaiter
+        pendingCreditWaiter = null
+        wake()
+      }
     }
     return
   }

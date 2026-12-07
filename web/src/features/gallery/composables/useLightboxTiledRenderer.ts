@@ -1,5 +1,5 @@
 import { onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
-import { LIGHTBOX_TILE_SIZE } from '../constants'
+import { LIGHTBOX_TILE_MAX_EDGE, LIGHTBOX_TILE_PREFETCH_CREDITS } from '../constants'
 import { useLightboxTileWorker, type LightboxTile } from './useLightboxTileWorker'
 
 export interface LightboxTileRequest {
@@ -26,12 +26,19 @@ interface TileCacheEntry {
   tiles: TileTexture[]
 }
 
+interface PendingTileUpload {
+  tile: LightboxTile
+  resolve: () => void
+  reject: (error: unknown) => void
+}
+
 interface ActiveJob {
-  generation: number
   request: LightboxTileRequest
   entry: TileCacheEntry
   prefetch: boolean
-  cancelPendingUpload: (() => void) | null
+  pendingUploads: PendingTileUpload[]
+  uploadFrame: number | null
+  done: Promise<TileCacheEntry | undefined>
 }
 
 interface UseLightboxTiledRendererOptions {
@@ -389,61 +396,87 @@ export function useLightboxTiledRenderer(options: UseLightboxTiledRendererOption
     })
   }
 
-  // 在一帧内上传一个 tile，并在完成后允许 Worker 继续生成下一块。
-  function uploadTile(tile: LightboxTile, job: ActiveJob): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const frame = window.requestAnimationFrame(() => {
-        job.cancelPendingUpload = null
-        let texture: WebGLTexture | null = null
-        try {
-          if (activeJob !== job || !gl) {
-            tile.bitmap.close()
-            resolve()
-            return
-          }
+  // 清空待上传队列并立即释放所有尚未消耗的 ImageBitmap，避免取消或报错时泄漏内存。
+  function drainPendingUploads(job: ActiveJob) {
+    if (job.uploadFrame !== null) {
+      window.cancelAnimationFrame(job.uploadFrame)
+      job.uploadFrame = null
+    }
+    const pending = job.pendingUploads
+    job.pendingUploads = []
+    for (const item of pending) {
+      item.tile.bitmap.close()
+      item.resolve()
+    }
+  }
 
-          texture = gl.createTexture()
-          if (!texture) throw new Error('Failed to create lightbox tile texture')
-          // 使用 mipmap 进行缩小采样，减少大图缩放时的锯齿和闪烁。
-          gl.bindTexture(gl.TEXTURE_2D, texture)
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, tile.bitmap)
-          // 每个 tile 独立生成采样层级，不引入整图多分辨率金字塔。
-          gl.generateMipmap(gl.TEXTURE_2D)
-          if (activeJob !== job) {
-            gl.deleteTexture(texture)
-            resolve()
-            return
-          }
-          if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) {
-            throw new Error('Failed to upload lightbox tile')
-          }
+  // 每帧严格上传一块 tile，上传完立即 resolve 以归还 Worker 配额，下一帧继续消费队列。
+  function pumpTileUpload(job: ActiveJob) {
+    job.uploadFrame = null
+    if (activeJob !== job || !gl) {
+      drainPendingUploads(job)
+      return
+    }
 
-          job.entry.tiles.push({
-            x: tile.x,
-            y: tile.y,
-            width: tile.width,
-            height: tile.height,
-            texture,
-          })
-          if (visibleEntry) requestRender()
-          resolve()
-        } catch (error) {
-          if (texture) gl?.deleteTexture(texture)
-          reject(error)
-        } finally {
-          tile.bitmap.close()
-        }
+    const item = job.pendingUploads.shift()
+    if (!item) return
+
+    let texture: WebGLTexture | null = null
+    try {
+      texture = gl.createTexture()
+      if (!texture) throw new Error('Failed to create lightbox tile texture')
+      // 使用 mipmap 进行缩小采样，减少大图缩放时的锯齿和闪烁。
+      gl.bindTexture(gl.TEXTURE_2D, texture)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, item.tile.bitmap)
+      // 每个 tile 独立生成采样层级，不引入整图多分辨率金字塔。
+      gl.generateMipmap(gl.TEXTURE_2D)
+      if (activeJob !== job) {
+        gl.deleteTexture(texture)
+        item.resolve()
+        drainPendingUploads(job)
+        return
+      }
+      if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) {
+        throw new Error('Failed to upload lightbox tile')
+      }
+
+      job.entry.tiles.push({
+        x: item.tile.x,
+        y: item.tile.y,
+        width: item.tile.width,
+        height: item.tile.height,
+        texture,
       })
+      if (visibleEntry) requestRender()
+      item.resolve()
 
-      job.cancelPendingUpload = () => {
-        window.cancelAnimationFrame(frame)
-        job.cancelPendingUpload = null
-        tile.bitmap.close()
-        resolve()
+      if (job.pendingUploads.length > 0 && activeJob === job) {
+        job.uploadFrame = window.requestAnimationFrame(() => pumpTileUpload(job))
+      }
+    } catch (error) {
+      if (texture) gl?.deleteTexture(texture)
+      item.reject(error)
+      drainPendingUploads(job)
+    } finally {
+      item.tile.bitmap.close()
+    }
+  }
+
+  // 将 Worker 产出的瓦片放入有界上传队列，由 rAF 每帧稳定消耗 1 块。
+  function enqueueTileUpload(tile: LightboxTile, job: ActiveJob): Promise<void> {
+    if (activeJob !== job || !gl) {
+      tile.bitmap.close()
+      return Promise.resolve()
+    }
+
+    return new Promise((resolve, reject) => {
+      job.pendingUploads.push({ tile, resolve, reject })
+      if (job.uploadFrame === null) {
+        job.uploadFrame = window.requestAnimationFrame(() => pumpTileUpload(job))
       }
     })
   }
@@ -454,8 +487,7 @@ export function useLightboxTiledRenderer(options: UseLightboxTiledRendererOption
     if (!job) return
 
     activeJob = null
-    job.cancelPendingUpload?.()
-    job.cancelPendingUpload = null
+    drainPendingUploads(job)
     tileWorker.cancel()
     releaseEntry(job.entry)
   }
@@ -468,7 +500,8 @@ export function useLightboxTiledRenderer(options: UseLightboxTiledRendererOption
     try {
       const streamed = await tileWorker.stream({
         url: request.url,
-        tileSize: LIGHTBOX_TILE_SIZE,
+        maxTileEdge: LIGHTBOX_TILE_MAX_EDGE,
+        initialCredits: LIGHTBOX_TILE_PREFETCH_CREDITS,
         onMeta: (size) => {
           // 元数据不一致时不冒险绘制，直接让上层回退普通 img。
           if (size.width !== request.width || size.height !== request.height) {
@@ -477,10 +510,10 @@ export function useLightboxTiledRenderer(options: UseLightboxTiledRendererOption
             )
           }
         },
-        onTile: (tile) => uploadTile(tile, job),
+        onTile: (tile) => enqueueTileUpload(tile, job),
       })
 
-      if (streamed === null || generation !== job.generation || activeJob !== job) {
+      if (streamed === null || activeJob !== job) {
         return undefined
       }
 
@@ -490,6 +523,44 @@ export function useLightboxTiledRenderer(options: UseLightboxTiledRendererOption
       if (!job.prefetch) console.warn('Failed to load lightbox tiles:', error)
       return undefined
     }
+  }
+
+  // 判断两个 tile 请求是否指向同一资源和同一像素尺寸。
+  function matchesTileRequest(a: LightboxTileRequest, b: LightboxTileRequest): boolean {
+    return a.url === b.url && a.width === b.width && a.height === b.height
+  }
+
+  // 取出有效的完整缓存；同 URL 尺寸变化说明资源已变更，立即作废旧纹理。
+  function getValidCacheEntry(request: LightboxTileRequest): TileCacheEntry | undefined {
+    const entry = cache.get(request.url)
+    if (!entry) return undefined
+    if (entry.width !== request.width || entry.height !== request.height) {
+      releaseEntry(entry)
+      cache.delete(request.url)
+      return undefined
+    }
+    return entry
+  }
+
+  // 启动一条新的上传任务，并在结束时统一收尾缓存与预热队列。
+  function startUploadJob(request: LightboxTileRequest, prefetch: boolean): ActiveJob {
+    const job: ActiveJob = {
+      request,
+      entry: { url: request.url, width: request.width, height: request.height, tiles: [] },
+      prefetch,
+      pendingUploads: [],
+      uploadFrame: null,
+      done: Promise.resolve(undefined),
+    }
+    activeJob = job
+    job.done = uploadRequest(request, job).then((entry) => {
+      if (activeJob === job) activeJob = null
+      if (!entry) releaseEntry(job.entry)
+      pruneCache()
+      if (job.prefetch) pumpPrefetch()
+      return entry
+    })
+    return job
   }
 
   // 等待布局落地后绘制一帧，确认 canvas 可以接管画面。
@@ -505,41 +576,60 @@ export function useLightboxTiledRenderer(options: UseLightboxTiledRendererOption
     })
   }
 
-  // 显示当前原图；缓存命中直接绘制，否则启动 Worker 分块上传。
+  // 检查目标大图是否已完整驻留在 WebGL 缓存中，供切图时跳过模糊缩略图直出清晰原图。
+  function hasCached(request: LightboxTileRequest): boolean {
+    return available.value && getValidCacheEntry(request) !== undefined
+  }
+
+  // 在布局落地后同步将已缓存的 tile 集合绘制到当前帧，实现无模糊闪屏的瞬切。
+  function showCachedNow(request: LightboxTileRequest): boolean {
+    const entry = getValidCacheEntry(request)
+    if (!entry) return false
+
+    generation += 1
+    retainedUrls.add(request.url)
+    visibleEntry = entry
+    if (!renderEntry(entry)) {
+      visibleEntry = null
+      return false
+    }
+
+    pumpPrefetch()
+    return true
+  }
+
+  // 在动画交接前提前于后台解码并上传当前图；若目标已在预热中，直接升级复用。
+  function prepare(request: LightboxTileRequest): Promise<TileCacheEntry | undefined> {
+    retainedUrls.add(request.url)
+    if (!available.value || !initializeContext()) {
+      return Promise.resolve(undefined)
+    }
+
+    const cached = getValidCacheEntry(request)
+    if (cached) return Promise.resolve(cached)
+
+    if (activeJob && matchesTileRequest(activeJob.request, request)) {
+      activeJob.prefetch = false
+      return activeJob.done
+    }
+
+    cancelActiveJob()
+    return startUploadJob(request, false).done
+  }
+
+  // 显示当前原图；命中缓存或正在后台准备时直接复用，不打断已完成进度。
   async function show(request: LightboxTileRequest): Promise<LightboxTileShowResult> {
     const requestGeneration = ++generation
-    // 新目标优先，停止旧的预加载或显示上传。
-    cancelActiveJob()
     visibleEntry = null
     retainedUrls.add(request.url)
 
     if (!available.value || !initializeContext()) {
+      cancelActiveJob()
       // WebGL2 不可用时不创建 Worker，直接让上层挂载普通 img。
       return { kind: 'fallback', reason: 'webgl-unavailable' }
     }
 
-    let entry = cache.get(request.url)
-    if (entry && (entry.width !== request.width || entry.height !== request.height)) {
-      // 同 URL 的尺寸变化表示资源版本已变，不能复用旧 texture。
-      releaseEntry(entry)
-      cache.delete(request.url)
-      entry = undefined
-    }
-
-    if (!entry) {
-      const job: ActiveJob = {
-        generation: requestGeneration,
-        request,
-        entry: { url: request.url, width: request.width, height: request.height, tiles: [] },
-        prefetch: false,
-        cancelPendingUpload: null,
-      }
-      activeJob = job
-      // 当前图必须等全部 tile 上传并完成一帧绘制后才切换可见层。
-      entry = await uploadRequest(request, job)
-      if (activeJob === job) activeJob = null
-      if (!entry) releaseEntry(job.entry)
-    }
+    const entry = await prepare(request)
 
     if (generation !== requestGeneration) return { kind: 'stale' }
     if (!entry) {
@@ -570,22 +660,7 @@ export function useLightboxTiledRenderer(options: UseLightboxTiledRendererOption
       return
     }
 
-    const job: ActiveJob = {
-      generation,
-      request,
-      entry: { url: request.url, width: request.width, height: request.height, tiles: [] },
-      prefetch: true,
-      cancelPendingUpload: null,
-    }
-    activeJob = job
-    void uploadRequest(request, job).then((entry) => {
-      if (activeJob !== job) return
-      activeJob = null
-      // 预热失败只丢弃半成品，不影响当前已经显示的图片。
-      if (!entry) releaseEntry(job.entry)
-      pruneCache()
-      pumpPrefetch()
-    })
+    startUploadJob(request, true)
   }
 
   // 将一个相邻大图加入预加载队列，重复请求直接忽略。
@@ -689,6 +764,9 @@ export function useLightboxTiledRenderer(options: UseLightboxTiledRendererOption
   })
 
   return {
+    hasCached,
+    showCachedNow,
+    prepare,
     show,
     paintCurrentFrame,
     prefetch,
