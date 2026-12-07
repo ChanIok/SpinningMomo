@@ -258,7 +258,7 @@
   "gallery.infinityNikki.extractDialog.confirm": "Start Extraction",
   "gallery.infinityNikki.extractDialog.description": "Photos under \"{folderName}\" and its subfolders will be parsed using the UID you enter.",
   "gallery.infinityNikki.extractDialog.failedTitle": "Failed to start extraction",
-  "gallery.infinityNikki.extractDialog.invalidUidDescription": "Please enter a numeric UID.",
+  "gallery.infinityNikki.extractDialog.invalidUidDescription": "Please enter a 9 to 16 digit numeric UID.",
   "gallery.infinityNikki.extractDialog.invalidUidTitle": "Invalid UID",
   "gallery.infinityNikki.extractDialog.onlyMissingHint": "Turn this off to re-parse existing records within the current folder scope.",
   "gallery.infinityNikki.extractDialog.onlyMissingLabel": "Only parse missing items",

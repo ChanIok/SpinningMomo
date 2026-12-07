@@ -10,19 +10,14 @@
 #include "core/http_client/http_client.hpp"
 #include "core/http_client/types.hpp"
 #include "core/state/app_state.hpp"
+#include "extensions/infinity_nikki/photo_extract/codec.hpp"
 #include "extensions/infinity_nikki/photo_extract/scan.hpp"
 #include "extensions/infinity_nikki/types.hpp"
 #include "features/gallery/folder/repository.hpp"
 
 namespace extensions::infinity_nikki::photo_extract::infra {
 
-struct DecodePhoto2ApiRequestBody {
-  std::map<std::string, std::vector<std::array<std::string, 2>>> photos;
-  std::optional<bool> raw_data = true;
-  std::optional<bool> raw_id = true;
-};
-
-struct DecodePhoto2ErrorField {
+struct DecodePhoto3ErrorField {
   std::optional<std::string> error;
 };
 
@@ -98,13 +93,19 @@ struct Nuan5DecodedPhoto {
   std::optional<InfinityNikkiMultiplayer> multiplayer;
 };
 
-constexpr std::string_view kExtractApiUrl = "https://nuan5.pro/api/decode-photo2";
+constexpr std::string_view kExtractApiUrl = "https://nuan5.pro/api/decode-photo3";
 constexpr auto kNuan5MinRequestInterval = std::chrono::milliseconds(500);
 constexpr std::size_t kMaxNuan5RateLimitRetries = 2;
+constexpr std::int32_t kExtractRequestTimeoutMs = 60'000;
 
-struct HttpJsonResponse {
+struct HttpBinaryResponse {
   int status_code = 0;
   std::string body;
+};
+
+struct GroupedExtractEntries {
+  std::string uid;
+  std::vector<std::size_t> entry_indices;
 };
 
 auto to_parsed_record(const Nuan5DecodedPhoto& photo) -> ParsedPhotoParamsRecord {
@@ -165,17 +166,20 @@ auto to_parsed_record(const Nuan5DecodedPhoto& photo) -> ParsedPhotoParamsRecord
   return record;
 }
 
-auto http_post_json(core::AppState& app_state, const std::string& url_utf8,
-                    const std::string& request_body_utf8)
-    -> asio::awaitable<std::expected<HttpJsonResponse, std::string>> {
+auto http_post_msgpack(core::AppState& app_state, const std::string& url_utf8,
+                       const std::string& msgpack_body)
+    -> asio::awaitable<std::expected<HttpBinaryResponse, std::string>> {
+  // 响应侧 gzip 压缩协商与解压由 core::http_client 的 WinHTTP 原生解压选项统一处理。
   core::http_client::Request request{
       .method = "POST",
       .url = url_utf8,
       .headers =
           {
-              core::http_client::Header{.name = "Content-Type", .value = "application/json"},
+              core::http_client::Header{.name = "Content-Type", .value = "application/msgpack"},
           },
-      .body = request_body_utf8,
+      .body = msgpack_body,
+      .send_timeout_ms = kExtractRequestTimeoutMs,
+      .receive_timeout_ms = kExtractRequestTimeoutMs,
   };
 
   auto response = co_await core::http_client::fetch(app_state, request);
@@ -183,7 +187,7 @@ auto http_post_json(core::AppState& app_state, const std::string& url_utf8,
     co_return std::unexpected("Failed to send HTTP request: " + response.error());
   }
 
-  co_return HttpJsonResponse{
+  co_return HttpBinaryResponse{
       .status_code = response->status_code,
       .body = std::move(response->body),
   };
@@ -214,7 +218,7 @@ auto acquire_nuan5_send_slot() -> asio::awaitable<void> {
   }
 }
 
-auto decode_photo2_variant_to_record(const std::variant<std::string, Nuan5DecodedPhoto>& item)
+auto decode_photo3_variant_to_record(const std::variant<std::string, Nuan5DecodedPhoto>& item)
     -> ExtractBatchPhotoParamsRecord {
   if (std::holds_alternative<std::string>(item)) {
     return ExtractBatchPhotoParamsRecord{
@@ -228,58 +232,64 @@ auto decode_photo2_variant_to_record(const std::variant<std::string, Nuan5Decode
   };
 }
 
-auto align_decode_photo2_response(const std::vector<scan::PreparedPhotoExtractEntry>& entries,
+auto extract_decode_photo3_error(int status_code, const std::string& response_body) -> std::string {
+  if (!response_body.empty()) {
+    if (auto json = codec::msgpack_to_json(response_body); json) {
+      auto maybe_err = rfl::json::read<DecodePhoto3ErrorField, rfl::DefaultIfMissing>(*json);
+      if (maybe_err && maybe_err->error.has_value() && !maybe_err->error->empty()) {
+        return std::format("HTTP error {}: {}", status_code, *maybe_err->error);
+      }
+    }
+  }
+  return std::format("HTTP error: {}", status_code);
+}
+
+auto align_decode_photo3_response(const std::vector<scan::PreparedPhotoExtractEntry>& entries,
+                                  const std::vector<GroupedExtractEntries>& grouped_entries,
                                   const std::string& response_body)
     -> std::expected<std::vector<ExtractBatchPhotoParamsRecord>, std::string> {
+  auto json_result = codec::msgpack_to_json(response_body);
+  if (!json_result) {
+    return std::unexpected("Invalid decode-photo3 MsgPack: " + json_result.error());
+  }
+
   using Item = std::variant<std::string, Nuan5DecodedPhoto>;
   using Row = std::tuple<std::string, std::vector<Item>>;
-  auto rows = rfl::json::read<std::vector<Row>, rfl::DefaultIfMissing>(response_body);
+  auto rows = rfl::json::read<std::vector<Row>, rfl::DefaultIfMissing>(*json_result);
   if (!rows) {
-    auto maybe_err = rfl::json::read<DecodePhoto2ErrorField, rfl::DefaultIfMissing>(response_body);
+    auto maybe_err = rfl::json::read<DecodePhoto3ErrorField, rfl::DefaultIfMissing>(*json_result);
     if (maybe_err && maybe_err->error.has_value() && !maybe_err->error->empty()) {
       return std::unexpected(*maybe_err->error);
     }
-    return std::unexpected(std::string("Invalid decode-photo2 JSON: ") + rows.error().what());
+    return std::unexpected(std::string("Invalid decode-photo3 payload: ") + rows.error().what());
   }
 
-  std::unordered_map<std::string, std::queue<ExtractBatchPhotoParamsRecord>> queues;
-  for (const auto& row : *rows) {
-    const auto& uid = std::get<0>(row);
-    for (const auto& item : std::get<1>(row)) {
-      queues[uid].push(decode_photo2_variant_to_record(item));
-    }
+  if (rows->size() != grouped_entries.size()) {
+    return std::unexpected(std::format("decode-photo3: group count mismatch (got {}, expected {})",
+                                       rows->size(), grouped_entries.size()));
   }
 
-  std::unordered_map<std::string, std::size_t> expected_per_uid;
-  for (const auto& entry : entries) {
-    expected_per_uid[entry.uid]++;
-  }
+  std::vector<ExtractBatchPhotoParamsRecord> aligned(entries.size());
+  for (std::size_t group_idx = 0; group_idx < grouped_entries.size(); ++group_idx) {
+    const auto& expected_group = grouped_entries[group_idx];
+    const auto& actual_uid = std::get<0>((*rows)[group_idx]);
+    const auto& actual_items = std::get<1>((*rows)[group_idx]);
 
-  for (const auto& [uid, expected_count] : expected_per_uid) {
-    auto it = queues.find(uid);
-    if (it == queues.end()) {
-      return std::unexpected("decode-photo2: missing results for uid " + uid);
-    }
-    if (it->second.size() != expected_count) {
+    if (actual_uid != expected_group.uid) {
       return std::unexpected(
-          std::format("decode-photo2: uid {} result count mismatch (got {}, expected {})", uid,
-                      it->second.size(), expected_count));
+          std::format("decode-photo3: uid mismatch at group {} (got {}, expected {})", group_idx,
+                      actual_uid, expected_group.uid));
     }
-  }
-
-  for (const auto& [uid, unused_queue] : queues) {
-    (void)unused_queue;
-    if (!expected_per_uid.contains(uid)) {
-      return std::unexpected("decode-photo2: unexpected uid in response: " + uid);
+    if (actual_items.size() != expected_group.entry_indices.size()) {
+      return std::unexpected(std::format(
+          "decode-photo3: uid {} result count mismatch (got {}, expected {})", expected_group.uid,
+          actual_items.size(), expected_group.entry_indices.size()));
     }
-  }
 
-  std::vector<ExtractBatchPhotoParamsRecord> aligned;
-  aligned.reserve(entries.size());
-  for (const auto& entry : entries) {
-    auto& q = queues[entry.uid];
-    aligned.push_back(std::move(q.front()));
-    q.pop();
+    for (std::size_t item_idx = 0; item_idx < actual_items.size(); ++item_idx) {
+      aligned[expected_group.entry_indices[item_idx]] =
+          decode_photo3_variant_to_record(actual_items[item_idx]);
+    }
   }
 
   return aligned;
@@ -449,19 +459,49 @@ auto extract_batch_photo_params(core::AppState& app_state,
     co_return std::vector<ExtractBatchPhotoParamsRecord>{};
   }
 
-  DecodePhoto2ApiRequestBody request_body{.photos = {}, .raw_data = true, .raw_id = true};
-  for (const auto& entry : entries) {
-    request_body.photos[entry.uid].push_back(std::array<std::string, 2>{entry.md5, entry.encoded});
+  std::vector<GroupedExtractEntries> grouped_entries;
+  std::unordered_map<std::string, std::size_t> group_index_by_uid;
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    const auto& entry = entries[i];
+    auto [it, inserted] = group_index_by_uid.emplace(entry.uid, grouped_entries.size());
+    if (inserted) {
+      grouped_entries.push_back(GroupedExtractEntries{.uid = entry.uid, .entry_indices = {}});
+    }
+    grouped_entries[it->second].entry_indices.push_back(i);
   }
 
-  auto request_json = rfl::json::write(request_body);
+  codec::DecodePhoto3Request request_payload{
+      .groups = {},
+      .share_code = false,
+      .raw_id = true,
+      .raw_data = true,
+  };
+  request_payload.groups.reserve(grouped_entries.size());
+  for (const auto& group : grouped_entries) {
+    codec::DecodePhoto3Group wire_group{.uid = group.uid, .items = {}};
+    wire_group.items.reserve(group.entry_indices.size());
+    for (auto entry_index : group.entry_indices) {
+      const auto& entry = entries[entry_index];
+      wire_group.items.push_back(codec::DecodePhoto3Item{
+          .hash = entry.md5,
+          .data = entry.data,
+      });
+    }
+    request_payload.groups.push_back(std::move(wire_group));
+  }
+
+  auto encoded_request = codec::encode_decode_photo3_request(request_payload);
+  if (!encoded_request) {
+    co_return std::unexpected("Failed to encode decode-photo3 request: " + encoded_request.error());
+  }
+
   std::expected<std::string, std::string> response_body =
       std::unexpected("HTTP response is unavailable");
   for (std::size_t attempt = 0; attempt <= kMaxNuan5RateLimitRetries; ++attempt) {
     co_await acquire_nuan5_send_slot();
 
     auto response_result =
-        co_await http_post_json(app_state, std::string(kExtractApiUrl), request_json);
+        co_await http_post_msgpack(app_state, std::string(kExtractApiUrl), *encoded_request);
     if (!response_result) {
       co_return std::unexpected("HTTP error: " + response_result.error());
     }
@@ -475,7 +515,8 @@ auto extract_batch_photo_params(core::AppState& app_state,
     }
 
     if (response_result->status_code < 200 || response_result->status_code >= 300) {
-      co_return std::unexpected("HTTP error: " + std::to_string(response_result->status_code));
+      co_return std::unexpected(
+          extract_decode_photo3_error(response_result->status_code, response_result->body));
     }
 
     response_body = std::move(response_result->body);
@@ -486,7 +527,8 @@ auto extract_batch_photo_params(core::AppState& app_state,
     co_return std::unexpected(response_body.error());
   }
 
-  auto parsed_result = align_decode_photo2_response(entries, response_body.value());
+  auto parsed_result =
+      align_decode_photo3_response(entries, grouped_entries, response_body.value());
   if (!parsed_result) {
     co_return std::unexpected(parsed_result.error());
   }

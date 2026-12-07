@@ -256,7 +256,7 @@
   "gallery.infinityNikki.extractDialog.confirm": "开始解析",
   "gallery.infinityNikki.extractDialog.description": "将按你输入的 UID，解析文件夹“{folderName}”及其子文件夹中的照片元数据。",
   "gallery.infinityNikki.extractDialog.failedTitle": "启动解析失败",
-  "gallery.infinityNikki.extractDialog.invalidUidDescription": "请输入纯数字 UID。",
+  "gallery.infinityNikki.extractDialog.invalidUidDescription": "请输入 9~16 位纯数字 UID。",
   "gallery.infinityNikki.extractDialog.invalidUidTitle": "UID 无效",
   "gallery.infinityNikki.extractDialog.onlyMissingHint": "关闭后会重新解析当前文件夹范围内的已有记录。",
   "gallery.infinityNikki.extractDialog.onlyMissingLabel": "仅解析缺失项",

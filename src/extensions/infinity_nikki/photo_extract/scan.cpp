@@ -9,6 +9,19 @@
 
 namespace extensions::infinity_nikki::photo_extract::scan {
 
+constexpr std::size_t kMinUidLength = 9;
+constexpr std::size_t kMaxUidLength = 16;
+constexpr std::size_t kMinPhotoDataBytes = 48;
+constexpr std::size_t kMaxPhotoDataBytes = 2 * 1024 * 1024;
+constexpr std::size_t kPhotoDataBlockAlignment = 16;
+
+auto is_valid_uid(std::string_view uid) -> bool {
+  if (uid.size() < kMinUidLength || uid.size() > kMaxUidLength) {
+    return false;
+  }
+  return std::ranges::all_of(uid, [](unsigned char ch) { return std::isdigit(ch) != 0; });
+}
+
 auto to_filesystem_path(const std::string& utf8_path) -> std::filesystem::path {
   return std::filesystem::path(utils::string::FromUtf8(utf8_path));
 }
@@ -99,15 +112,6 @@ auto find_roi(const std::vector<std::uint8_t>& payload, std::size_t cursor = 0) 
     }
   }
   return -1;
-}
-
-auto to_chars(const std::vector<std::uint8_t>& bytes) -> std::vector<char> {
-  std::vector<char> chars;
-  chars.reserve(bytes.size());
-  for (auto byte : bytes) {
-    chars.push_back(static_cast<char>(byte));
-  }
-  return chars;
 }
 
 auto is_nt_success(NTSTATUS status) -> bool { return status >= 0; }
@@ -245,11 +249,15 @@ auto compute_md5_hex(const std::vector<std::uint8_t>& input, std::size_t offset,
   return hex;
 }
 
-auto build_photo_tuple(const std::vector<std::uint8_t>& payload, const std::string& uid)
-    -> std::expected<std::pair<std::string, std::string>, std::string> {
+auto extract_photo_payload(const std::vector<std::uint8_t>& payload, const std::string& uid)
+    -> std::expected<std::pair<std::string, std::vector<std::uint8_t>>, std::string> {
   auto roi1 = find_roi(payload);
   if (roi1 < 0) {
     return std::unexpected("Missing ROI1 marker");
+  }
+  // 有效照片必须在最后一个 EOI 后附带元数据，避免把普通 JPEG 缩略图 EOI + 文件尾 EOI 误判为元数据。
+  if (static_cast<std::size_t>(roi1) >= payload.size() - 2) {
+    return std::unexpected("Missing trailing metadata after ROI1");
   }
   auto roi2 = find_roi(payload, static_cast<std::size_t>(roi1));
   if (roi2 < 0) {
@@ -258,8 +266,8 @@ auto build_photo_tuple(const std::vector<std::uint8_t>& payload, const std::stri
   if (roi2 >= roi1) {
     return std::unexpected("Invalid ROI boundaries");
   }
-  if (uid.empty()) {
-    return std::unexpected("UID is empty");
+  if (!is_valid_uid(uid)) {
+    return std::unexpected("UID must be a 9 to 16 digit numeric string");
   }
 
   auto bhash = trim_ascii_whitespace(std::string(
@@ -283,24 +291,22 @@ auto build_photo_tuple(const std::vector<std::uint8_t>& payload, const std::stri
     return std::unexpected("Failed to decode embedded Base64 segments");
   }
 
-  std::vector<std::uint8_t> hash_buf;
-  hash_buf.reserve(hash_buf_chars.size());
+  // decode-photo3：直接发送两段 Base64 解码后拼接的原始二进制，不再重新 Base64。
+  std::vector<std::uint8_t> data;
+  data.reserve(hash_buf_chars.size() + data_buf_chars.size());
   for (char ch : hash_buf_chars) {
-    hash_buf.push_back(static_cast<std::uint8_t>(ch));
+    data.push_back(static_cast<std::uint8_t>(ch));
   }
-  std::vector<std::uint8_t> data_buf;
-  data_buf.reserve(data_buf_chars.size());
   for (char ch : data_buf_chars) {
-    data_buf.push_back(static_cast<std::uint8_t>(ch));
+    data.push_back(static_cast<std::uint8_t>(ch));
   }
 
-  // decode-photo2：两 ROI Base64 解码后的字节直接拼接，不再做 XOR 混淆。
-  std::vector<std::uint8_t> buf;
-  buf.reserve(hash_buf.size() + data_buf.size());
-  buf.insert(buf.end(), hash_buf.begin(), hash_buf.end());
-  buf.insert(buf.end(), data_buf.begin(), data_buf.end());
+  if (data.size() < kMinPhotoDataBytes || data.size() > kMaxPhotoDataBytes ||
+      data.size() % kPhotoDataBlockAlignment != 0) {
+    return std::unexpected(
+        std::format("Invalid embedded photo payload size: {} byte(s)", data.size()));
+  }
 
-  auto encoded = utils::string::ToBase64(to_chars(buf));
   std::size_t md5_start = 0;
   std::size_t md5_length = static_cast<std::size_t>(roi1);
   if (parsed_bhash->v2_md5_window.has_value()) {
@@ -316,7 +322,7 @@ auto build_photo_tuple(const std::vector<std::uint8_t>& payload, const std::stri
   if (!md5_result) {
     return std::unexpected(md5_result.error());
   }
-  return std::pair{std::move(md5_result.value()), std::move(encoded)};
+  return std::pair{std::move(md5_result.value()), std::move(data)};
 }
 
 auto prepare_photo_extract_entry(const CandidateAssetRow& candidate,
@@ -324,9 +330,6 @@ auto prepare_photo_extract_entry(const CandidateAssetRow& candidate,
     -> std::expected<PreparedPhotoExtractEntry, std::string> {
   std::string uid;
   if (uid_override.has_value()) {
-    if (uid_override->empty()) {
-      return std::unexpected("UID override is empty");
-    }
     uid = *uid_override;
   } else {
     auto uid_result = extract_uid_from_asset_path(candidate.path);
@@ -335,22 +338,25 @@ auto prepare_photo_extract_entry(const CandidateAssetRow& candidate,
     }
     uid = std::move(uid_result.value());
   }
+  if (!is_valid_uid(uid)) {
+    return std::unexpected("UID must be a 9 to 16 digit numeric string");
+  }
 
   auto payload_result = read_file_bytes(to_filesystem_path(candidate.path));
   if (!payload_result) {
     return std::unexpected(payload_result.error());
   }
 
-  auto tuple_result = build_photo_tuple(payload_result.value(), uid);
-  if (!tuple_result) {
-    return std::unexpected(tuple_result.error());
+  auto payload_pair = extract_photo_payload(payload_result.value(), uid);
+  if (!payload_pair) {
+    return std::unexpected(payload_pair.error());
   }
 
   return PreparedPhotoExtractEntry{
       .asset_id = candidate.id,
       .uid = std::move(uid),
-      .md5 = std::move(tuple_result->first),
-      .encoded = std::move(tuple_result->second),
+      .md5 = std::move(payload_pair->first),
+      .data = std::move(payload_pair->second),
   };
 }
 

@@ -14,7 +14,8 @@
 namespace extensions::infinity_nikki::photo_extract {
 
 constexpr std::size_t kMaxErrorMessages = 50;
-constexpr std::size_t kExtractBatchSize = 50;
+constexpr std::size_t kExtractBatchSize = 400;
+constexpr std::size_t kExtractMaxBatchPayloadBytes = 16 * 1024 * 1024;
 constexpr std::int64_t kMinProgressReportIntervalMillis = 200;
 constexpr std::int64_t kPollIntervalMillis = 50;
 constexpr double kPreparingPercent = 2.0;
@@ -343,6 +344,7 @@ auto extract_photo_params_from_candidates(
 
   std::vector<scan::PreparedPhotoExtractEntry> pending_batch;
   pending_batch.reserve(kExtractBatchSize);
+  std::size_t pending_batch_payload_bytes = 0;
 
   for (std::size_t index = 0; index < candidate_count; ++index) {
     co_await wait_for_slot_ready(slot_ready_ptr[index], *completed_prepare, progress, result,
@@ -356,6 +358,18 @@ auto extract_photo_params_from_candidates(
     }
 
     auto entry = std::move(*outcome.entry);
+    const auto entry_payload_bytes = entry.data.size();
+    if (!pending_batch.empty() &&
+        (pending_batch.size() >= kExtractBatchSize ||
+         pending_batch_payload_bytes + entry_payload_bytes > kExtractMaxBatchPayloadBytes)) {
+      co_await send_extract_batch(app_state, std::move(pending_batch), result, progress,
+                                  progress_callback);
+      pending_batch.clear();
+      pending_batch.reserve(kExtractBatchSize);
+      pending_batch_payload_bytes = 0;
+    }
+
+    pending_batch_payload_bytes += entry_payload_bytes;
     pending_batch.push_back(std::move(entry));
 
     if (pending_batch.size() >= kExtractBatchSize) {
@@ -363,6 +377,7 @@ auto extract_photo_params_from_candidates(
                                   progress_callback);
       pending_batch.clear();
       pending_batch.reserve(kExtractBatchSize);
+      pending_batch_payload_bytes = 0;
     }
   }
 
@@ -400,8 +415,8 @@ auto extract_photo_params(
 
   auto only_missing = request.only_missing.value_or(true);
   auto uid_override = request.uid_override;
-  if (uid_override.has_value() && uid_override->empty()) {
-    co_return std::unexpected("UID override is empty");
+  if (uid_override.has_value() && !scan::is_valid_uid(*uid_override)) {
+    co_return std::unexpected("UID override must be a 9 to 16 digit numeric string");
   }
 
   report_extract_progress(progress_callback, "preparing", 0, 0, kPreparingPercent,

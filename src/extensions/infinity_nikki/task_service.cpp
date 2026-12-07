@@ -10,6 +10,7 @@
 #include "core/tasks/tasks.hpp"
 #include "extensions/infinity_nikki/media_hardlinks.hpp"
 #include "extensions/infinity_nikki/photo_extract/photo_extract.hpp"
+#include "extensions/infinity_nikki/photo_extract/scan.hpp"
 #include "extensions/infinity_nikki/types.hpp"
 #include "features/gallery/gallery.hpp"
 #include "features/gallery/types.hpp"
@@ -35,12 +36,6 @@ constexpr auto kProgressEmitInterval = std::chrono::milliseconds(250);
 constexpr std::size_t kMaxTaskErrorDetails = 3;
 
 // --- 内部辅助（错误文案、进度映射）---
-
-// 手动按文件夹解析时，UID 必须为纯数字字符串。
-auto is_numeric_uid(std::string_view uid) -> bool {
-  return !uid.empty() &&
-         std::ranges::all_of(uid, [](unsigned char ch) { return std::isdigit(ch) != 0; });
-}
 
 // 图库 scan_directory 的进度结构 -> 任务系统统一字段。
 auto make_task_progress(const features::gallery::ScanProgress& progress)
@@ -444,8 +439,8 @@ auto start_extract_photo_params_for_folder_task(
     return std::unexpected("Invalid folder id for manual Infinity Nikki extract");
   }
 
-  if (!is_numeric_uid(request.uid)) {
-    return std::unexpected("UID must be a non-empty numeric string");
+  if (!extensions::infinity_nikki::photo_extract::scan::is_valid_uid(request.uid)) {
+    return std::unexpected("UID must be a 9 to 16 digit numeric string");
   }
 
   return start_extract_photo_params_task(

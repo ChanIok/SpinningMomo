@@ -39,7 +39,7 @@ const uid = ref('')
 const onlyMissing = ref(false)
 const isSubmitting = ref(false)
 
-const isUidValid = computed(() => /^\d+$/.test(uid.value.trim()))
+const isUidValid = computed(() => /^\d{9,16}$/.test(uid.value.trim()))
 const canSubmit = computed(() => props.folderId !== null && isUidValid.value && !isSubmitting.value)
 
 function resetForm() {
@@ -73,7 +73,7 @@ async function handleSubmit() {
   }
 
   const trimmedUid = uid.value.trim()
-  if (!/^\d+$/.test(trimmedUid)) {
+  if (!/^\d{9,16}$/.test(trimmedUid)) {
     toast.error(t('gallery.infinityNikki.extractDialog.invalidUidTitle'), {
       description: t('gallery.infinityNikki.extractDialog.invalidUidDescription'),
     })

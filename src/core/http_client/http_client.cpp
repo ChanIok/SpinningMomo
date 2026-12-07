@@ -556,6 +556,23 @@ auto prepare_operation(HttpClientState& state, std::shared_ptr<RequestOperation>
     return std::unexpected(make_winhttp_error("WinHttpSetOption(context)"));
   }
 
+  // 非文件下载且调用方未手写 Accept-Encoding 时，启用 WinHTTP 原生 gzip 响应解压；
+  // WinHTTP 会自动附带 Accept-Encoding: gzip 并透明解压响应体，不改变文件下载的原始字节与
+  // Content-Length 进度语义。
+  auto has_accept_encoding_header =
+      std::ranges::any_of(operation->request.headers, [](const Header& header) {
+        return utils::string::ToLowerAscii(header.name) == "accept-encoding";
+      });
+  if (!operation->download && !has_accept_encoding_header) {
+    DWORD decompression_flags = WINHTTP_DECOMPRESSION_FLAG_GZIP;
+    if (!WinHttpSetOption(operation->request_handle, WINHTTP_OPTION_DECOMPRESSION,
+                          &decompression_flags, sizeof(decompression_flags))) {
+      close_request_handle(*operation);
+      close_connect_handle(*operation);
+      return std::unexpected(make_winhttp_error("WinHttpSetOption(decompression)"));
+    }
+  }
+
   // 设置我们感兴趣的 WinHTTP 异步回调阶段，并挂载 winhttp_status_callback
   auto callback_flags =
       WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE |
