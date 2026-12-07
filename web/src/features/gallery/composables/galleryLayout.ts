@@ -112,9 +112,8 @@ function buildSectionHeader(
 }
 
 function resolveActiveSections(options: BuildGalleryLayoutOptions) {
-  const { items, timelineBuckets, dateGrouping, isDateGroupingEnabled, mode } = options
+  const { items, timelineBuckets, dateGrouping, isDateGroupingEnabled } = options
   if (
-    mode === 'masonry' ||
     !isDateGroupingEnabled ||
     timelineBuckets.length === 0 ||
     !hasCompleteTimelineBuckets(timelineBuckets as TimelineBucket[], items.length)
@@ -342,7 +341,7 @@ function buildAdaptiveLayout(options: BuildGalleryLayoutOptions): GalleryLayoutR
 }
 
 function buildMasonryLayout(options: BuildGalleryLayoutOptions): GalleryLayoutResult {
-  const { items, contentWidth, targetSize, gap } = options
+  const { items, contentWidth, targetSize, gap, dateGrouping, isCompactWindow } = options
   const count = items.length
   const safeWidth = Math.max(1, Math.floor(contentWidth))
   const columns = computeColumnCount(safeWidth, targetSize, gap)
@@ -368,46 +367,69 @@ function buildMasonryLayout(options: BuildGalleryLayoutOptions): GalleryLayoutRe
   const colIndices: number[][] = Array.from({ length: columns }, () => [])
   const colYs: number[][] = Array.from({ length: columns }, () => [])
   const colBottoms: number[][] = Array.from({ length: columns }, () => [])
+  const headers: LayoutSectionHeader[] = []
+  const headerHeight = getTimelineHeaderHeight(isCompactWindow)
 
-  for (let index = 0; index < count; index += 1) {
-    let targetCol = 0
-    let minHeight = colHeights[0]!
-    for (let col = 1; col < columns; col += 1) {
-      if (colHeights[col]! < minHeight) {
-        minHeight = colHeights[col]!
-        targetCol = col
+  let currentY = 0
+
+  const layoutRange = (startIndex: number, endIndex: number) => {
+    // 每个分组从同一水平基线开始排布，确保各列 y/bottom 跨分组严格单调递增。
+    colHeights.fill(currentY)
+
+    for (let index = startIndex; index < endIndex; index += 1) {
+      let targetCol = 0
+      let minHeight = colHeights[0]!
+      for (let col = 1; col < columns; col += 1) {
+        if (colHeights[col]! < minHeight) {
+          minHeight = colHeights[col]!
+          targetCol = col
+        }
+      }
+
+      const item = items[index]
+      const width = colWs[targetCol]!
+      const height =
+        item?.width && item?.height && item.width > 0 && item.height > 0
+          ? Math.max(1, Math.round((width * item.height) / item.width))
+          : Math.max(1, Math.round(width))
+
+      const top = minHeight
+      const bottom = top + height
+
+      xs[index] = colXs[targetCol]!
+      ys[index] = top
+      ws[index] = width
+      hs[index] = height
+
+      colIndices[targetCol]!.push(index)
+      colYs[targetCol]!.push(top)
+      colBottoms[targetCol]!.push(bottom)
+      colHeights[targetCol] = bottom + gap
+    }
+
+    let maxColHeight = currentY
+    for (let col = 0; col < columns; col += 1) {
+      if (colHeights[col]! > maxColHeight) {
+        maxColHeight = colHeights[col]!
       }
     }
-
-    const item = items[index]
-    const width = colWs[targetCol]!
-    const height =
-      item?.width && item?.height && item.width > 0 && item.height > 0
-        ? Math.max(1, Math.round((width * item.height) / item.width))
-        : Math.max(1, Math.round(width))
-
-    const top = minHeight
-    const bottom = top + height
-
-    xs[index] = colXs[targetCol]!
-    ys[index] = top
-    ws[index] = width
-    hs[index] = height
-
-    colIndices[targetCol]!.push(index)
-    colYs[targetCol]!.push(top)
-    colBottoms[targetCol]!.push(bottom)
-    colHeights[targetCol] = bottom + gap
+    currentY = maxColHeight
   }
 
-  let maxColHeight = 0
-  for (let col = 0; col < columns; col += 1) {
-    if (colHeights[col]! > maxColHeight) {
-      maxColHeight = colHeights[col]!
+  const sections = resolveActiveSections(options)
+  if (sections.length > 0) {
+    for (const section of sections) {
+      for (const descriptor of getTimelineHeaderDescriptors(section, dateGrouping)) {
+        headers.push(buildSectionHeader(descriptor, currentY, headerHeight))
+        currentY += headerHeight + gap
+      }
+      layoutRange(section.startIndex, section.endIndex)
     }
+  } else {
+    layoutRange(0, count)
   }
 
-  const totalHeight = maxColHeight > 0 ? Math.max(0, maxColHeight - gap) + BOTTOM_PADDING_PX : 0
+  const totalHeight = currentY > 0 ? Math.max(0, currentY - gap) + BOTTOM_PADDING_PX : 0
 
   return {
     mode: 'masonry',
@@ -423,7 +445,7 @@ function buildMasonryLayout(options: BuildGalleryLayoutOptions): GalleryLayoutRe
       ys: Float32Array.from(colYs[col]!),
       bottoms: Float32Array.from(colBottoms[col]!),
     })),
-    headers: [],
+    headers,
   }
 }
 

@@ -467,7 +467,6 @@
   "gallery.toolbar.dateGrouping.none": "None",
   "gallery.toolbar.dateGrouping.month": "By Month",
   "gallery.toolbar.dateGrouping.day": "By Day",
-  "gallery.toolbar.dateGrouping.unsupported": "Grid/Adaptive only",
   "gallery.timeline.today": "Today",
   "gallery.timeline.yesterday": "Yesterday",
   "gallery.timeline.selectAll": "Select All",

@@ -465,7 +465,6 @@
   "gallery.toolbar.dateGrouping.none": "不分组",
   "gallery.toolbar.dateGrouping.month": "按月",
   "gallery.toolbar.dateGrouping.day": "按日",
-  "gallery.toolbar.dateGrouping.unsupported": "仅网格/自适应",
   "gallery.timeline.today": "今天",
   "gallery.timeline.yesterday": "昨天",
   "gallery.timeline.selectAll": "全选",

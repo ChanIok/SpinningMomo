@@ -111,7 +111,6 @@ const {
   currentSliderPosition,
   availableViewModes,
   dateGroupingOptions,
-  dateGroupingSupported,
   currentViewModeIcon,
   currentSource,
   sortOrderLabel,
@@ -303,17 +302,9 @@ function handleToolbarContextMenu(event: MouseEvent) {
                       </div>
 
                       <div class="space-y-3">
-                        <div class="flex items-center justify-between gap-2">
-                          <p class="text-sm font-medium">
-                            {{ t('gallery.toolbar.dateGrouping.label') }}
-                          </p>
-                          <span
-                            v-if="!dateGroupingSupported"
-                            class="text-[0.6875rem] text-muted-foreground"
-                          >
-                            {{ t('gallery.toolbar.dateGrouping.unsupported') }}
-                          </span>
-                        </div>
+                        <p class="text-sm font-medium">
+                          {{ t('gallery.toolbar.dateGrouping.label') }}
+                        </p>
                         <div class="grid grid-cols-3 gap-2">
                           <Button
                             v-for="option in dateGroupingOptions"

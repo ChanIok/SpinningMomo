@@ -21,7 +21,6 @@ const {
   currentSliderPosition,
   availableViewModes,
   dateGroupingOptions,
-  dateGroupingSupported,
   onSortByChange,
   toggleSortOrder,
   setViewMode,
@@ -71,12 +70,9 @@ const {
 
         <!-- 日期分组 -->
         <div class="flex flex-col gap-2">
-          <div class="flex h-5 items-center justify-between gap-2">
+          <div class="flex h-5 items-center justify-between">
             <span class="text-sm font-medium text-foreground">
               {{ t('gallery.toolbar.dateGrouping.label') }}
-            </span>
-            <span v-if="!dateGroupingSupported" class="text-[0.6875rem] text-muted-foreground">
-              {{ t('gallery.toolbar.dateGrouping.unsupported') }}
             </span>
           </div>
           <div

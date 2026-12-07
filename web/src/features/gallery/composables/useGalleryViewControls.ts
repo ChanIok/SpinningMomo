@@ -70,9 +70,6 @@ export function useGalleryViewControls() {
     { value: 'month' as DateGrouping, i18nKey: 'gallery.toolbar.dateGrouping.month' },
     { value: 'day' as DateGrouping, i18nKey: 'gallery.toolbar.dateGrouping.day' },
   ]
-  const dateGroupingSupported = computed(
-    () => viewMode.value === 'grid' || viewMode.value === 'adaptive'
-  )
   const currentViewModeIcon = computed(() => {
     const mode = availableViewModes.value.find((item) => item.value === viewMode.value)
     return mode?.icon || Grid3x3
@@ -172,7 +169,6 @@ export function useGalleryViewControls() {
     currentSliderPosition,
     availableViewModes,
     dateGroupingOptions,
-    dateGroupingSupported,
     currentViewModeIcon,
     currentSource,
     sortOrderLabel,
