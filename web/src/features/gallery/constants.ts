@@ -2,7 +2,7 @@
 export const GALLERY_TOOLBAR_COMPACT_BREAKPOINT = 768
 
 /** 缩略图卡片在常规布局下的几何间距。 */
-export const GALLERY_CARD_GAP = 12
+export const GALLERY_CARD_GAP = 8
 
 /** 宽屏图库启用窄间距时的卡片间距。 */
 export const GALLERY_NARROW_CARD_GAP = 4

@@ -5,7 +5,6 @@ import { isGalleryLightboxOverlay, useGalleryOverlayHistory } from './useGallery
 import { galleryApi } from '../api'
 import type { Asset, AssetLayoutMetaItem, ScanAssetsParams } from '../types'
 import { toQueryAssetsFilters } from '../queryFilters'
-import { getDyeCodeAssetIds } from '@/extensions/infinity_nikki/api'
 
 /** 模块级在途页码加载 Promise 映射，Key 为 `${queryVersion}:${pageNum}`，防止并发重复拉取并天然支持版本隔离 */
 const inFlightPageLoads = new Map<string, Promise<void>>()
@@ -47,28 +46,6 @@ export function useGalleryData() {
   const store = useGalleryStore()
   const overlayHistory = useGalleryOverlayHistory()
   const { t } = useI18n()
-
-  async function refreshDyeCodeStatuses(assets: Asset[], requestVersion: number) {
-    const assetIds = [...new Set(assets.map((asset) => asset.id))]
-    if (assetIds.length === 0) {
-      return
-    }
-
-    try {
-      const matchingAssetIds: number[] = []
-      const batchSize = 800
-      for (let start = 0; start < assetIds.length; start += batchSize) {
-        const batch = assetIds.slice(start, start + batchSize)
-        matchingAssetIds.push(...(await getDyeCodeAssetIds({ assetIds: batch })))
-      }
-      if (store.isQueryVersionCurrent(requestVersion)) {
-        store.setDyeCodeStatuses(assetIds, matchingAssetIds)
-      }
-    } catch (error) {
-      // 染色码角标是增强展示，失败不影响图库主体查询。
-      console.warn('Failed to load Infinity Nikki dye code badges:', error)
-    }
-  }
 
   function findLoadedAssetById(assetId: number) {
     for (const pageAssets of store.paginatedAssets.values()) {
@@ -130,6 +107,10 @@ export function useGalleryData() {
   }
 
   async function queryCurrentAssetIds() {
+    if (store.totalCount > 0 && store.layoutMetaItems.length === store.totalCount) {
+      return store.layoutMetaItems.map((item) => item.id)
+    }
+
     const filters = toQueryAssetsFilters(store.filter, store.includeSubfolders)
     const response = await galleryApi.queryAssetLayoutMeta({
       filters,
@@ -354,7 +335,7 @@ export function useGalleryData() {
         }
       }
 
-      const requiresLayoutMeta = store.view.mode === 'masonry' || store.view.mode === 'adaptive'
+      const requiresLayoutMeta = store.isCompactWindow || store.view.mode !== 'list'
 
       const [pages, layoutMetaItems] = await Promise.all([
         queryVisiblePages(response.totalCount, pageNum, response.items),
@@ -374,7 +355,6 @@ export function useGalleryData() {
       store.replacePaginatedAssets(pages)
       await reconcileActiveAsset(response.activeAssetIndex, requestVersion)
       tryFocusFirstResultWhenDetailsEmpty(requestVersion)
-      void refreshDyeCodeStatuses([...pages.values()].flat(), requestVersion)
 
       console.log('📊 加载完成:', {
         totalCount: response.totalCount,
@@ -426,7 +406,7 @@ export function useGalleryData() {
           Math.max(1, Math.ceil(bucketsResponse.totalCount / store.perPage))
         )
       )
-      const requiresLayoutMeta = store.view.mode === 'masonry' || store.view.mode === 'adaptive'
+      const requiresLayoutMeta = store.isCompactWindow || store.view.mode !== 'list'
 
       const [pages, layoutMetaItems] = await Promise.all([
         queryVisiblePages(bucketsResponse.totalCount, pageNum),
@@ -451,7 +431,6 @@ export function useGalleryData() {
       store.replacePaginatedAssets(pages)
       await reconcileActiveAsset(bucketsResponse.activeAssetIndex, requestVersion)
       tryFocusFirstResultWhenDetailsEmpty(requestVersion)
-      void refreshDyeCodeStatuses([...pages.values()].flat(), requestVersion)
 
       console.log('📅 时间线数据加载成功:', {
         days: bucketsResponse.buckets.length,
@@ -505,7 +484,7 @@ export function useGalleryData() {
     const hasAssets = store.totalCount > 0 && store.paginatedAssets.size > 0
     const hasTimeline =
       !store.isTimelineMode || (store.totalCount > 0 && store.timelineBuckets.length > 0)
-    const requiresLayoutMeta = store.view.mode === 'masonry' || store.view.mode === 'adaptive'
+    const requiresLayoutMeta = store.isCompactWindow || store.view.mode !== 'list'
     const hasLayoutMeta =
       !requiresLayoutMeta ||
       (store.totalCount > 0 && store.layoutMetaItems.length === store.totalCount)
@@ -545,7 +524,6 @@ export function useGalleryData() {
         }
 
         store.setPageAssets(pageNum, response.items)
-        void refreshDyeCodeStatuses(response.items, requestVersion)
 
         console.log('✅ 第', pageNum, '页加载完成:', response.items.length, '个资产')
       } catch (error) {

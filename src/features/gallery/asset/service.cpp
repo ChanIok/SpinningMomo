@@ -199,7 +199,15 @@ auto query_asset_layout_meta(core::AppState& app_state, const QueryAssetLayoutMe
   const auto& order_config = order_result.value();
 
   std::string sql = std::format(R"(
-    SELECT id, width, height
+    SELECT id, type, width, height, hash,
+           (
+             SELECT printf('#%02X%02X%02X', ac.r, ac.g, ac.b)
+             FROM asset_colors ac
+             WHERE ac.asset_id = assets.id
+             ORDER BY ac.weight DESC, ac.id ASC
+             LIMIT 1
+           ) AS dominant_color_hex,
+           rating, review_flag
     FROM assets
     {}
     {}

@@ -1,6 +1,7 @@
 import { reactive, computed, ref, type Ref } from 'vue'
 import type {
   Asset,
+  AssetLayoutMetaItem,
   SelectionState,
   LightboxState,
   DetailsPanelFocus,
@@ -13,8 +14,10 @@ interface InteractionSliceArgs {
   // interaction 依赖 query 结果集做局部 patch 与 lightbox 边界裁剪。
   totalCount: Ref<number>
   paginatedAssets: Ref<Map<number, Asset[]>>
+  layoutMetaItems: Ref<AssetLayoutMetaItem[]>
   // 由 index 注入，确保 interaction 修改缓存后能触发观察者更新。
   bumpPaginatedAssetsVersion: () => void
+  bumpLayoutVisualVersion: () => void
 }
 
 /**
@@ -25,7 +28,13 @@ interface InteractionSliceArgs {
  * - 与交互强耦合的“本地即时 patch”（评分、描述）
  */
 export function createInteractionSlice(args: InteractionSliceArgs) {
-  const { totalCount, paginatedAssets, bumpPaginatedAssetsVersion } = args
+  const {
+    totalCount,
+    paginatedAssets,
+    layoutMetaItems,
+    bumpPaginatedAssetsVersion,
+    bumpLayoutVisualVersion,
+  } = args
 
   // selection 的语义分层：
   // - selectedIds: 当前选择集合（browse 通常为单项，multi-select 可多项）
@@ -111,6 +120,26 @@ export function createInteractionSlice(args: InteractionSliceArgs) {
     if (hasCacheChange) {
       paginatedAssets.value = nextPages
       bumpPaginatedAssetsVersion()
+    }
+
+    // 同步原地更新轻量布局元数据中的评分/审片标记，只递增视觉版本号，不触发几何重排。
+    let hasMetaChange = false
+    for (const item of layoutMetaItems.value) {
+      if (!assetIdSet.has(item.id)) {
+        continue
+      }
+      if (updates.rating !== undefined && item.rating !== updates.rating) {
+        item.rating = updates.rating
+        hasMetaChange = true
+      }
+      if (updates.reviewFlag !== undefined && item.reviewFlag !== updates.reviewFlag) {
+        item.reviewFlag = updates.reviewFlag
+        hasMetaChange = true
+      }
+    }
+
+    if (hasMetaChange) {
+      bumpLayoutVisualVersion()
     }
   }
 

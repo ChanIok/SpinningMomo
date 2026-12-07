@@ -72,14 +72,15 @@ auto ensure_thumbnail_path(core::AppState& app_state, const std::string& file_ha
 
 auto repair_missing_thumbnails(core::AppState& app_state,
                                std::optional<std::filesystem::path> root_directory = std::nullopt,
-                               std::uint32_t short_edge_size = 480)
+                               std::uint32_t short_edge_size = kDefaultThumbnailShortEdge)
     -> std::expected<ThumbnailRepairStats, std::string>;
 
 // 启动后的全局缓存对账：
 // 1. 用 DB 推导“应存在的缩略图集合”
 // 2. 用磁盘枚举“实际存在的缩略图集合”
 // 3. 补 missing，删 orphan
-auto reconcile_thumbnail_cache(core::AppState& app_state, std::uint32_t short_edge_size = 480)
+auto reconcile_thumbnail_cache(core::AppState& app_state,
+                               std::uint32_t short_edge_size = kDefaultThumbnailShortEdge)
     -> std::expected<ThumbnailCacheReconcileStats, std::string>;
 
 // 清理功能

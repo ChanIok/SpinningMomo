@@ -59,8 +59,12 @@ export const useGalleryStore = defineStore('gallery', () => {
   const interactionSlice = createInteractionSlice({
     totalCount: querySlice.totalCount,
     paginatedAssets: querySlice.paginatedAssets,
+    layoutMetaItems: querySlice.layoutMetaItems,
     bumpPaginatedAssetsVersion: () => {
       querySlice.paginatedAssetsVersion.value += 1
+    },
+    bumpLayoutVisualVersion: () => {
+      querySlice.layoutVisualVersion.value += 1
     },
   })
 

@@ -167,8 +167,6 @@ export type {
   AssetLayoutMetaItem,
   QueryAssetLayoutMetaParams,
   QueryAssetLayoutMetaResponse,
-  AdaptiveLayoutRowItem,
-  AdaptiveLayoutRow,
   // 时间线日期桶与月份筛选
   TimelineBucket,
   GetTimelineBucketsParams,

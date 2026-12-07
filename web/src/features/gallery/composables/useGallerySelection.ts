@@ -53,6 +53,10 @@ export function useGallerySelection() {
     return asset ?? undefined
   }
 
+  function getKnownAssetIdAt(index: number): number | undefined {
+    return store.getLayoutMetaAt(index)?.id ?? getLoadedAssetByIndex(index)?.id
+  }
+
   async function ensureRangeLoaded(startIndex: number, endIndex: number) {
     const startPage = Math.floor(startIndex / perPage.value) + 1
     const endPage = Math.floor(endIndex / perPage.value) + 1
@@ -156,19 +160,24 @@ export function useGallerySelection() {
     return asset
   }
 
-  async function toggleIndex(index: number, preferredAsset?: Asset) {
+  async function toggleIndex(index: number, preferredAsset?: Pick<Asset, 'id'>) {
     const normalizedIndex = normalizeIndex(index)
     if (normalizedIndex === undefined) {
       return undefined
     }
 
-    const asset = preferredAsset ?? (await getAssetByIndex(normalizedIndex))
-    if (!asset) {
+    const assetId = preferredAsset?.id ?? getKnownAssetIdAt(normalizedIndex)
+    const resolvedAsset =
+      assetId !== undefined
+        ? getLoadedAssetByIndex(normalizedIndex)
+        : await getAssetByIndex(normalizedIndex)
+    const targetId = assetId ?? resolvedAsset?.id
+    if (targetId === undefined) {
       return undefined
     }
 
-    const wasSelected = selectedIds.value.has(asset.id)
-    store.selectAsset(asset.id, !wasSelected, true)
+    const wasSelected = selectedIds.value.has(targetId)
+    store.selectAsset(targetId, !wasSelected, true)
 
     if (!wasSelected) {
       store.setSelectionAnchor(normalizedIndex)
@@ -176,13 +185,18 @@ export function useGallerySelection() {
       store.setSelectionAnchor(undefined)
     }
 
-    store.setActiveAsset(asset.id, normalizedIndex)
-    syncDetailsFocusFromSelection(asset)
+    store.setActiveAsset(targetId, normalizedIndex)
+    if (store.selectedCount === 1 && !resolvedAsset) {
+      const loaded = await getAssetByIndex(normalizedIndex)
+      syncDetailsFocusFromSelection(loaded)
+      return loaded
+    }
 
-    return asset
+    syncDetailsFocusFromSelection(resolvedAsset)
+    return resolvedAsset
   }
 
-  function enterMultiSelectMode(asset: Asset, index: number) {
+  function enterMultiSelectMode(asset: Pick<Asset, 'id'>, index: number) {
     const normalizedIndex = normalizeIndex(index)
     if (normalizedIndex === undefined) {
       return undefined
@@ -192,7 +206,7 @@ export function useGallerySelection() {
     store.replaceSelection([asset.id])
     store.setSelectionAnchor(normalizedIndex)
     store.setActiveAsset(asset.id, normalizedIndex)
-    syncDetailsFocusFromSelection(asset)
+    syncDetailsFocusFromSelection(getLoadedAssetByIndex(normalizedIndex))
     selectionHistoryOpenPromise = overlayHistory
       .openSelectionMode()
       .then(async () => {
@@ -235,13 +249,19 @@ export function useGallerySelection() {
 
     const startIndex = Math.min(anchorIndex, normalizedIndex)
     const endIndex = Math.max(anchorIndex, normalizedIndex)
-    await ensureRangeLoaded(startIndex, endIndex)
+
+    // 画布模式已有全量轻量索引时直接收集 ID，避免为 Shift 连选额外拉取整页资产。
+    const hasCompleteLayoutMeta =
+      store.totalCount > 0 && store.layoutMetaItems.length === store.totalCount
+    if (!hasCompleteLayoutMeta) {
+      await ensureRangeLoaded(startIndex, endIndex)
+    }
 
     const selectedRangeIds: number[] = []
     for (let currentIndex = startIndex; currentIndex <= endIndex; currentIndex++) {
-      const asset = getLoadedAssetByIndex(currentIndex)
-      if (asset) {
-        selectedRangeIds.push(asset.id)
+      const assetId = getKnownAssetIdAt(currentIndex)
+      if (assetId !== undefined) {
+        selectedRangeIds.push(assetId)
       }
     }
 
@@ -249,10 +269,11 @@ export function useGallerySelection() {
       return undefined
     }
 
+    const targetAssetId = getKnownAssetIdAt(normalizedIndex)
     const targetAsset = getLoadedAssetByIndex(normalizedIndex)
     store.replaceSelection(selectedRangeIds)
-    if (targetAsset) {
-      store.setActiveAsset(targetAsset.id, normalizedIndex)
+    if (targetAssetId !== undefined) {
+      store.setActiveAsset(targetAssetId, normalizedIndex)
     } else {
       store.setSelectionActive(normalizedIndex)
     }
@@ -310,7 +331,11 @@ export function useGallerySelection() {
     await applyCurrentQuerySelection(ids, invertedIds)
   }
 
-  async function handleAssetClick(_asset: Asset, event: MouseEvent, index: number) {
+  async function handleAssetClick(
+    _asset: Pick<Asset, 'id'> | null,
+    event: MouseEvent,
+    index: number
+  ) {
     if (event.shiftKey) {
       await rangeSelectToIndex(index)
       return
@@ -376,8 +401,8 @@ export function useGallerySelection() {
     }
 
     for (let i = startIndex; i < endIndex; i++) {
-      const asset = getLoadedAssetByIndex(i)
-      if (!asset || !selectedIds.value.has(asset.id)) {
+      const assetId = getKnownAssetIdAt(i)
+      if (assetId === undefined || !selectedIds.value.has(assetId)) {
         return false
       }
     }
@@ -390,13 +415,17 @@ export function useGallerySelection() {
       return
     }
 
-    await ensureRangeLoaded(startIndex, endIndex)
+    const hasCompleteLayoutMeta =
+      store.totalCount > 0 && store.layoutMetaItems.length === store.totalCount
+    if (!hasCompleteLayoutMeta) {
+      await ensureRangeLoaded(startIndex, endIndex)
+    }
 
     const targetIds: number[] = []
     for (let i = startIndex; i < endIndex; i++) {
-      const asset = getLoadedAssetByIndex(i)
-      if (asset) {
-        targetIds.push(asset.id)
+      const assetId = getKnownAssetIdAt(i)
+      if (assetId !== undefined) {
+        targetIds.push(assetId)
       }
     }
 

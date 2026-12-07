@@ -145,8 +145,8 @@ export function useGalleryViewControls() {
         return
       }
 
-      // 切换到瀑布流或自适应布局前，确保全量宽高元数据已就绪，避免挂载首帧正方形跳变
-      if (targetMode === 'masonry' || targetMode === 'adaptive') {
+      // 切换到画布布局（grid / adaptive / masonry）前，确保全量轻量元数据已就绪
+      if (targetMode !== 'list') {
         await galleryData.ensureLayoutMetaLoaded()
       }
 

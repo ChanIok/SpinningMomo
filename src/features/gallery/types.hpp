@@ -176,7 +176,7 @@ struct ScanIgnoreRule {
   std::optional<std::string> description;
 };
 
-constexpr std::uint32_t kDefaultThumbnailShortEdge = 480;
+constexpr std::uint32_t kDefaultThumbnailShortEdge = 360;
 
 struct ScanOptions {
   std::string directory;
@@ -435,8 +435,13 @@ struct QueryAssetsParams {
 
 struct AssetLayoutMetaItem {
   std::int64_t id;
+  std::string type;
   std::optional<std::int32_t> width;
   std::optional<std::int32_t> height;
+  std::optional<std::string> hash;
+  std::optional<std::string> dominant_color_hex;
+  int rating = 0;
+  std::string review_flag = "none";
 };
 
 struct QueryAssetLayoutMetaParams {

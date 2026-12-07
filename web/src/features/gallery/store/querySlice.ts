@@ -20,6 +20,8 @@ export function createQuerySlice() {
   const queryVersion = ref(0)
   const hasInitialQueried = ref(false)
   const dyeCodeAssetIds = ref<Set<number>>(new Set())
+  const loadedDyeCodeAssetIds = ref<Set<number>>(new Set())
+  const dyeCodeVersion = ref(0)
   const assetTagsById = ref<Map<number, Tag[]>>(new Map())
   const loadedAssetTagIds = ref<Set<number>>(new Set())
   // 资产标签缓存失效和详情面板刷新共用一个版本号，避免两个“标签变更信号”分叉。
@@ -47,16 +49,34 @@ export function createQuerySlice() {
   const timelineBuckets = shallowRef<TimelineBucket[]>([])
   const timelineTotalCount = ref(0)
 
-  // ============= 布局元数据状态（瀑布流/自适应视图使用） =============
-  // layoutMetaItems: 轻量资产宽高元数据缓存，按需拉取，在查询生命周期内有效
+  // ============= 布局元数据状态（画布视图共用） =============
+  // layoutMetaItems: 轻量渲染与几何元数据缓存，驱动统一布局引擎与画布，无需等待 500 条分页 RPC。
   const layoutMetaItems = shallowRef<AssetLayoutMetaItem[]>([])
+  // 仅在结果集变化时递增，驱动几何重算；审片等原地视觉更新不触碰该版本号。
+  const layoutGeometryVersion = ref(0)
+  // 审片评分/弃用等原地视觉更新递增该版本号，只刷新受影响槽位而不触发重排。
+  const layoutVisualVersion = ref(0)
 
   function setLayoutMetaItems(items: AssetLayoutMetaItem[]) {
     layoutMetaItems.value = items
+    layoutGeometryVersion.value += 1
+    layoutVisualVersion.value += 1
   }
 
   function clearLayoutMetaItems() {
+    if (layoutMetaItems.value.length === 0) {
+      return
+    }
     layoutMetaItems.value = []
+    layoutGeometryVersion.value += 1
+    layoutVisualVersion.value += 1
+  }
+
+  function getLayoutMetaAt(index: number): AssetLayoutMetaItem | null {
+    if (!Number.isInteger(index) || index < 0 || index >= layoutMetaItems.value.length) {
+      return null
+    }
+    return layoutMetaItems.value[index] ?? null
   }
 
   function setError(errorMessage: string | null) {
@@ -136,17 +156,23 @@ export function createQuerySlice() {
 
   function setDyeCodeStatuses(queriedAssetIds: number[], matchingAssetIds: number[]) {
     const next = new Set(dyeCodeAssetIds.value)
+    const nextLoaded = new Set(loadedDyeCodeAssetIds.value)
     for (const assetId of queriedAssetIds) {
       next.delete(assetId)
+      nextLoaded.add(assetId)
     }
     for (const assetId of matchingAssetIds) {
       next.add(assetId)
     }
     dyeCodeAssetIds.value = next
+    loadedDyeCodeAssetIds.value = nextLoaded
+    dyeCodeVersion.value += 1
   }
 
   function clearDyeCodeStatuses() {
     dyeCodeAssetIds.value = new Set()
+    loadedDyeCodeAssetIds.value = new Set()
+    dyeCodeVersion.value += 1
   }
 
   function setAssetTagsForAssets(assetIds: number[], tagsByAssetId: Record<number, Tag[]>) {
@@ -283,12 +309,16 @@ export function createQuerySlice() {
     queryVersion,
     hasInitialQueried,
     dyeCodeAssetIds,
+    loadedDyeCodeAssetIds,
+    dyeCodeVersion,
     assetTagsById,
     loadedAssetTagIds,
     assetTagsVersion,
     paginatedAssets,
     paginatedAssetsVersion,
     layoutMetaItems,
+    layoutGeometryVersion,
+    layoutVisualVersion,
     perPage,
     visibleRange,
     timelineBuckets,
@@ -301,6 +331,7 @@ export function createQuerySlice() {
     isQueryVersionCurrent,
     setPerPage,
     getAssetAt,
+    getLayoutMetaAt,
     getAssetsInRange,
     isPageLoaded,
     setPageAssets,

@@ -276,8 +276,13 @@ export type QueryAssetsResponse = QueryAssetsResponseData
 
 export interface AssetLayoutMetaItem {
   id: number
+  type: AssetType
   width?: number
   height?: number
+  hash?: string
+  dominantColorHex?: string
+  rating: number
+  reviewFlag: ReviewFlag
 }
 
 export interface QueryAssetLayoutMetaParams {
@@ -289,21 +294,6 @@ export interface QueryAssetLayoutMetaParams {
 export interface QueryAssetLayoutMetaResponse {
   items: AssetLayoutMetaItem[]
   totalCount: number
-}
-
-export interface AdaptiveLayoutRowItem {
-  index: number
-  id: number
-  width: number
-  height: number
-  aspectRatio: number
-}
-
-export interface AdaptiveLayoutRow {
-  index: number
-  start: number
-  size: number
-  items: AdaptiveLayoutRowItem[]
 }
 
 // ============= 时间线相关类型 =============
