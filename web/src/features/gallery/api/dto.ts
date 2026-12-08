@@ -1,4 +1,13 @@
-import type { Asset, AssetShape, AssetType, ReviewFlag, SortBy, SortOrder, Tag } from '../types'
+import type {
+  Asset,
+  AspectRatioId,
+  ResolutionTierId,
+  AssetType,
+  ReviewFlag,
+  SortBy,
+  SortOrder,
+  Tag,
+} from '../types'
 
 // =========================
 // Gallery API DTO (RPC types)
@@ -240,6 +249,18 @@ export interface AssetReachability {
 
 // ============= 统一查询相关类型 =============
 
+export interface DimensionFilterScope {
+  folderId?: number
+  includeSubfolders?: boolean
+  tagIds?: number[]
+  tagMatchMode?: 'any' | 'all'
+}
+
+export interface DimensionFilterOptions {
+  aspectRatios: AspectRatioId[]
+  resolutionTiers: ResolutionTierId[]
+}
+
 // 查询过滤器
 export interface QueryAssetsFilters {
   folderId?: number
@@ -249,7 +270,8 @@ export interface QueryAssetsFilters {
   createdAtFrom?: number
   createdAtTo?: number
   type?: AssetType // photo, video, live_photo
-  shape?: AssetShape
+  aspectRatios?: AspectRatioId[]
+  resolutionTiers?: ResolutionTierId[]
   search?: string // 搜索关键词
   ratings?: number[]
   reviewFlag?: ReviewFlag
@@ -312,7 +334,8 @@ export interface GetTimelineBucketsParams {
   createdAtFrom?: number
   createdAtTo?: number
   type?: AssetType
-  shape?: AssetShape
+  aspectRatios?: AspectRatioId[]
+  resolutionTiers?: ResolutionTierId[]
   search?: string
   ratings?: number[]
   reviewFlag?: ReviewFlag
@@ -337,7 +360,8 @@ export interface GetAssetsByMonthParams {
   createdAtFrom?: number
   createdAtTo?: number
   type?: AssetType
-  shape?: AssetShape
+  aspectRatios?: AspectRatioId[]
+  resolutionTiers?: ResolutionTierId[]
   search?: string
   ratings?: number[]
   reviewFlag?: ReviewFlag

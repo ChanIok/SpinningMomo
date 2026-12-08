@@ -4,7 +4,11 @@ import { useGalleryStore } from '../store'
 import { isGalleryLightboxOverlay, useGalleryOverlayHistory } from './useGalleryOverlayHistory'
 import { galleryApi } from '../api'
 import type { Asset, AssetLayoutMetaItem, ScanAssetsParams } from '../types'
-import { toQueryAssetsFilters } from '../queryFilters'
+import {
+  hasAttributeAssetFilter,
+  toDimensionFilterScope,
+  toQueryAssetsFilters,
+} from '../queryFilters'
 
 /** 模块级在途页码加载 Promise 映射，Key 为 `${queryVersion}:${pageNum}`，防止并发重复拉取并天然支持版本隔离 */
 const inFlightPageLoads = new Map<string, Promise<void>>()
@@ -46,6 +50,92 @@ export function useGalleryData() {
   const store = useGalleryStore()
   const overlayHistory = useGalleryOverlayHistory()
   const { t } = useI18n()
+
+  async function refreshDimensionOptions(force: boolean) {
+    const scope = toDimensionFilterScope(store.filter, store.includeSubfolders)
+    const scopeKey = JSON.stringify(scope)
+    const previous = store.dimensionOptionsScope === scopeKey ? store.dimensionOptions : null
+    if (!force && previous) return
+    // 候选项只随浏览范围或素材变化更新，保留用户已选尺寸以便切回目录时继续生效。
+    const requestVersion = store.beginDimensionOptionsRequest(scopeKey)
+    const isCurrentRequest = () =>
+      store.dimensionOptionsVersion === requestVersion &&
+      JSON.stringify(toDimensionFilterScope(store.filter, store.includeSubfolders)) === scopeKey
+    try {
+      const options = await galleryApi.getDimensionFilterOptions(scope)
+      if (!isCurrentRequest()) return
+      store.setDimensionOptions(scopeKey, options)
+    } catch (error) {
+      if (!isCurrentRequest()) return
+      console.error('Failed to load dimension filter options:', error)
+      store.setDimensionOptions(scopeKey, null, t('gallery.toolbar.dimensionFilter.loadFailed'))
+    }
+  }
+
+  async function refreshDateFilterBuckets(force: boolean) {
+    const scope = toDimensionFilterScope(store.filter, store.includeSubfolders)
+    const scopeKey = JSON.stringify(scope)
+    const previous = store.dateFilterBucketsScope === scopeKey ? store.dateFilterBuckets : null
+    if (!force && previous) return
+    // 日期计数与有图标记只跟随浏览范围（文件夹/子目录/标签），不受其他属性筛选影响。
+    const requestVersion = store.beginDateFilterBucketsRequest(scopeKey)
+    const isCurrentRequest = () =>
+      store.dateFilterBucketsVersion === requestVersion &&
+      JSON.stringify(toDimensionFilterScope(store.filter, store.includeSubfolders)) === scopeKey
+    try {
+      const response = await galleryApi.getTimelineBuckets({
+        folderId: scope.folderId,
+        includeSubfolders: scope.includeSubfolders,
+        tagIds: scope.tagIds,
+        tagMatchMode: scope.tagMatchMode,
+        sortOrder: 'desc',
+      })
+      if (!isCurrentRequest()) return
+      store.setDateFilterBuckets(scopeKey, response.buckets)
+    } catch (error) {
+      if (!isCurrentRequest()) return
+      console.error('Failed to load date filter buckets:', error)
+      store.setDateFilterBuckets(scopeKey, null, t('gallery.toolbar.dateFilter.loadFailed'))
+    }
+  }
+
+  function scheduleScopeMetaRefresh(force: boolean, reuseMainTimelineBuckets: boolean) {
+    // 筛选栏范围元数据与主画布查询完全并行，不阻塞首屏渲染。
+    void refreshDimensionOptions(force)
+
+    if (!reuseMainTimelineBuckets) {
+      void refreshDateFilterBuckets(force)
+      return null
+    }
+
+    const scope = toDimensionFilterScope(store.filter, store.includeSubfolders)
+    const scopeKey = JSON.stringify(scope)
+    const previous = store.dateFilterBucketsScope === scopeKey ? store.dateFilterBuckets : null
+    if (!force && previous) {
+      return null
+    }
+
+    // 无属性筛选的时间线主查询与日期筛选范围一致，占位后直接复用主查询返回的 buckets。
+    const version = store.beginDateFilterBucketsRequest(scopeKey)
+    return { scopeKey, version }
+  }
+
+  function commitSharedDateFilterBuckets(
+    target: { scopeKey: string; version: number } | null,
+    buckets: Awaited<ReturnType<typeof galleryApi.getTimelineBuckets>>['buckets'] | null,
+    error: string | null = null
+  ) {
+    if (!target) {
+      return
+    }
+    const currentScopeKey = JSON.stringify(
+      toDimensionFilterScope(store.filter, store.includeSubfolders)
+    )
+    if (store.dateFilterBucketsVersion !== target.version || currentScopeKey !== target.scopeKey) {
+      return
+    }
+    store.setDateFilterBuckets(target.scopeKey, buckets, error)
+  }
 
   function findLoadedAssetById(assetId: number) {
     for (const pageAssets of store.paginatedAssets.values()) {
@@ -265,19 +355,53 @@ export function useGalleryData() {
     store.setDetailsFocus({ type: 'asset', assetId: firstAsset.id })
   }
 
+  async function fetchLayoutMeta() {
+    const filters = toQueryAssetsFilters(store.filter, store.includeSubfolders)
+    return galleryApi.queryAssetLayoutMeta({
+      filters,
+      sortBy: store.sortBy,
+      sortOrder: store.sortOrder,
+    })
+  }
+
+  function findActiveIndexInLayoutMeta(items: readonly AssetLayoutMetaItem[]): number | undefined {
+    const activeAssetId = store.selection.activeAssetId
+    if (activeAssetId === undefined) {
+      return undefined
+    }
+
+    const index = items.findIndex((item) => item.id === activeAssetId)
+    return index >= 0 ? index : undefined
+  }
+
+  // 画布渲染只依赖 layoutMeta；上屏后静默预热可见页/第 1 页，点选或开暗房可直接命中。
+  function preheatCanvasPages(
+    totalCount: number,
+    requestVersion: number,
+    preserveVisibleRange: boolean
+  ) {
+    if (totalCount <= 0) {
+      return
+    }
+
+    const pagesToPreheat = preserveVisibleRange ? getVisiblePageNumbers(totalCount) : [1]
+    void Promise.all(pagesToPreheat.map((pageNum) => loadPage(pageNum)))
+      .then(() => {
+        tryFocusFirstResultWhenDetailsEmpty(requestVersion)
+      })
+      .catch((error) => {
+        console.warn('Failed to preheat gallery asset page:', error)
+      })
+  }
+
   /**
    * 重新拉取当前查询条件下的布局元数据（宽高等轻量信息）。
    */
   async function reloadLayoutMeta(): Promise<AssetLayoutMetaItem[]> {
     const requestVersion = store.queryVersion
-    const filters = toQueryAssetsFilters(store.filter, store.includeSubfolders)
 
     try {
-      const response = await galleryApi.queryAssetLayoutMeta({
-        filters,
-        sortBy: store.sortBy,
-        sortOrder: store.sortOrder,
-      })
+      const response = await fetchLayoutMeta()
 
       if (!store.isQueryVersionCurrent(requestVersion)) {
         return []
@@ -310,16 +434,53 @@ export function useGalleryData() {
   }
 
   /**
-   * 非时间线模式：按当前筛选/排序拉取 `queryAssets` 分页结果并写入 store。
-   * 网格、列表、瀑布流、自适应等视图共用，与布局无关。
+   * 非时间线模式：
+   * - 画布视图首屏只拉全量轻量 layoutMeta（1 条 RPC），上屏后后台静默预热第 1 页；
+   * - 列表视图直接拉取目标分页的完整资产对象。
    */
-  async function refreshPagedAssetQuery() {
+  async function refreshPagedAssetQuery({
+    refreshScopeMeta = true,
+    preserveVisibleRange = true,
+  }: {
+    refreshScopeMeta?: boolean
+    preserveVisibleRange?: boolean
+  } = {}) {
     const requestVersion = store.beginQueryRefresh()
 
     try {
       store.setError(null)
+      scheduleScopeMetaRefresh(refreshScopeMeta, false)
 
-      let pageNum = getAnchorPageNumber()
+      const requiresLayoutMeta = store.isCompactWindow || store.view.mode !== 'list'
+
+      if (requiresLayoutMeta) {
+        const layoutMetaResponse = await fetchLayoutMeta()
+        if (!store.isQueryVersionCurrent(requestVersion)) {
+          return
+        }
+
+        const totalCount = layoutMetaResponse.totalCount
+        const maxPage = Math.max(1, Math.ceil(totalCount / store.perPage))
+        const pageNum = preserveVisibleRange
+          ? Math.max(1, Math.min(getAnchorPageNumber(), maxPage))
+          : 1
+        const activeAssetIndex = findActiveIndexInLayoutMeta(layoutMetaResponse.items)
+
+        store.clearTimelineData()
+        store.setPagination(totalCount, pageNum, pageNum < maxPage)
+        store.setLayoutMetaItems(layoutMetaResponse.items)
+        store.replacePaginatedAssets(new Map())
+        await reconcileActiveAsset(activeAssetIndex, requestVersion)
+        preheatCanvasPages(totalCount, requestVersion, preserveVisibleRange)
+
+        console.log('📊 加载完成(画布):', {
+          totalCount,
+          perPage: store.perPage,
+        })
+        return
+      }
+
+      let pageNum = preserveVisibleRange ? getAnchorPageNumber() : 1
       let response = await queryAssetPage(pageNum, store.selection.activeAssetId)
 
       if (!store.isQueryVersionCurrent(requestVersion)) {
@@ -335,28 +496,23 @@ export function useGalleryData() {
         }
       }
 
-      const requiresLayoutMeta = store.isCompactWindow || store.view.mode !== 'list'
-
-      const [pages, layoutMetaItems] = await Promise.all([
-        queryVisiblePages(response.totalCount, pageNum, response.items),
-        requiresLayoutMeta ? reloadLayoutMeta() : Promise.resolve(null),
-      ])
+      const pages = preserveVisibleRange
+        ? await queryVisiblePages(response.totalCount, pageNum, response.items)
+        : response.totalCount > 0
+          ? new Map([[pageNum, response.items]])
+          : new Map<number, Asset[]>()
       if (!store.isQueryVersionCurrent(requestVersion)) {
         return
       }
 
       store.clearTimelineData()
       store.setPagination(response.totalCount, pageNum, pageNum < maxPage)
-      if (layoutMetaItems) {
-        store.setLayoutMetaItems(layoutMetaItems)
-      } else if (!requiresLayoutMeta) {
-        store.clearLayoutMetaItems()
-      }
+      store.clearLayoutMetaItems()
       store.replacePaginatedAssets(pages)
       await reconcileActiveAsset(response.activeAssetIndex, requestVersion)
       tryFocusFirstResultWhenDetailsEmpty(requestVersion)
 
-      console.log('📊 加载完成:', {
+      console.log('📊 加载完成(列表):', {
         totalCount: response.totalCount,
         loadedPages: [...pages.keys()],
         perPage: store.perPage,
@@ -369,22 +525,36 @@ export function useGalleryData() {
     }
   }
 
-  async function refreshTimelineData() {
+  async function refreshTimelineData({
+    refreshScopeMeta = true,
+    preserveVisibleRange = true,
+  }: {
+    refreshScopeMeta?: boolean
+    preserveVisibleRange?: boolean
+  } = {}) {
     const requestVersion = store.beginQueryRefresh()
+    const canReuseBucketsForDateFilter = !hasAttributeAssetFilter(store.filter)
+    const sharedDateBucketsTarget = scheduleScopeMetaRefresh(
+      refreshScopeMeta,
+      canReuseBucketsForDateFilter
+    )
 
     try {
       store.setError(null)
 
       const filters = toQueryAssetsFilters(store.filter, store.includeSubfolders)
-      const bucketsResponse = await galleryApi.getTimelineBuckets({
+      const requiresLayoutMeta = store.isCompactWindow || store.view.mode !== 'list'
+      const bucketsParams = {
         folderId: filters.folderId,
         includeSubfolders: filters.includeSubfolders,
         sortOrder: store.sortOrder,
-        activeAssetId: store.selection.activeAssetId,
+        // 画布模式直接从全量 layoutMeta 定位 activeAssetIndex，省去后端窗口函数计算。
+        activeAssetId: requiresLayoutMeta ? undefined : store.selection.activeAssetId,
         createdAtFrom: filters.createdAtFrom,
         createdAtTo: filters.createdAtTo,
         type: filters.type,
-        shape: filters.shape,
+        aspectRatios: filters.aspectRatios,
+        resolutionTiers: filters.resolutionTiers,
         search: filters.search,
         ratings: filters.ratings,
         reviewFlag: filters.reviewFlag,
@@ -393,51 +563,110 @@ export function useGalleryData() {
         colorHexes: filters.colorHexes,
         colorMatchMode: filters.colorMatchMode,
         colorDistance: filters.colorDistance,
-      })
+      }
 
+      if (requiresLayoutMeta) {
+        // 时间线画布模式：时间线桶与布局元数据 1 波并行，返回即上屏，第 1 页后台静默预热。
+        const [bucketsResponse, layoutMetaResponse] = await Promise.all([
+          galleryApi.getTimelineBuckets(bucketsParams),
+          fetchLayoutMeta(),
+        ])
+
+        if (!store.isQueryVersionCurrent(requestVersion)) {
+          return
+        }
+
+        commitSharedDateFilterBuckets(sharedDateBucketsTarget, bucketsResponse.buckets)
+
+        const totalCount = bucketsResponse.totalCount
+        const maxPage = Math.max(1, Math.ceil(totalCount / store.perPage))
+        const pageNum = preserveVisibleRange
+          ? Math.max(1, Math.min(getAnchorPageNumber(), maxPage))
+          : 1
+        const activeAssetIndex = findActiveIndexInLayoutMeta(layoutMetaResponse.items)
+
+        store.setTimelineBuckets(bucketsResponse.buckets)
+        store.setTimelineTotalCount(totalCount)
+        store.setPagination(totalCount, pageNum, pageNum < maxPage)
+        store.setLayoutMetaItems(layoutMetaResponse.items)
+        store.replacePaginatedAssets(new Map())
+        await reconcileActiveAsset(activeAssetIndex, requestVersion)
+        preheatCanvasPages(totalCount, requestVersion, preserveVisibleRange)
+
+        console.log('📅 时间线数据加载成功(画布):', {
+          days: bucketsResponse.buckets.length,
+          total: totalCount,
+        })
+        return
+      }
+
+      if (!preserveVisibleRange) {
+        const [bucketsResponse, firstPageResponse] = await Promise.all([
+          galleryApi.getTimelineBuckets(bucketsParams),
+          queryAssetPage(1),
+        ])
+
+        if (!store.isQueryVersionCurrent(requestVersion)) {
+          return
+        }
+
+        commitSharedDateFilterBuckets(sharedDateBucketsTarget, bucketsResponse.buckets)
+
+        const totalCount = bucketsResponse.totalCount
+        const maxPage = Math.max(1, Math.ceil(totalCount / store.perPage))
+        const pages =
+          totalCount > 0 ? new Map([[1, firstPageResponse.items]]) : new Map<number, Asset[]>()
+
+        store.setTimelineBuckets(bucketsResponse.buckets)
+        store.setTimelineTotalCount(totalCount)
+        store.setPagination(totalCount, 1, 1 < maxPage)
+        store.clearLayoutMetaItems()
+        store.replacePaginatedAssets(pages)
+        await reconcileActiveAsset(bucketsResponse.activeAssetIndex, requestVersion)
+        tryFocusFirstResultWhenDetailsEmpty(requestVersion)
+
+        console.log('📅 时间线数据加载成功(列表):', {
+          days: bucketsResponse.buckets.length,
+          total: totalCount,
+          loadedPages: [...pages.keys()],
+        })
+        return
+      }
+
+      const bucketsResponse = await galleryApi.getTimelineBuckets(bucketsParams)
       if (!store.isQueryVersionCurrent(requestVersion)) {
         return
       }
 
-      const pageNum = Math.max(
-        1,
-        Math.min(
-          getAnchorPageNumber(),
-          Math.max(1, Math.ceil(bucketsResponse.totalCount / store.perPage))
-        )
-      )
-      const requiresLayoutMeta = store.isCompactWindow || store.view.mode !== 'list'
+      commitSharedDateFilterBuckets(sharedDateBucketsTarget, bucketsResponse.buckets)
 
-      const [pages, layoutMetaItems] = await Promise.all([
-        queryVisiblePages(bucketsResponse.totalCount, pageNum),
-        requiresLayoutMeta ? reloadLayoutMeta() : Promise.resolve(null),
-      ])
+      const totalCount = bucketsResponse.totalCount
+      const maxPage = Math.max(1, Math.ceil(totalCount / store.perPage))
+      const pageNum = Math.max(1, Math.min(getAnchorPageNumber(), maxPage))
+      const pages = await queryVisiblePages(totalCount, pageNum)
       if (!store.isQueryVersionCurrent(requestVersion)) {
         return
       }
 
       store.setTimelineBuckets(bucketsResponse.buckets)
-      store.setTimelineTotalCount(bucketsResponse.totalCount)
-      store.setPagination(
-        bucketsResponse.totalCount,
-        pageNum,
-        pageNum < Math.max(1, Math.ceil(bucketsResponse.totalCount / store.perPage))
-      )
-      if (layoutMetaItems) {
-        store.setLayoutMetaItems(layoutMetaItems)
-      } else if (!requiresLayoutMeta) {
-        store.clearLayoutMetaItems()
-      }
+      store.setTimelineTotalCount(totalCount)
+      store.setPagination(totalCount, pageNum, pageNum < maxPage)
+      store.clearLayoutMetaItems()
       store.replacePaginatedAssets(pages)
       await reconcileActiveAsset(bucketsResponse.activeAssetIndex, requestVersion)
       tryFocusFirstResultWhenDetailsEmpty(requestVersion)
 
-      console.log('📅 时间线数据加载成功:', {
+      console.log('📅 时间线数据加载成功(列表原位刷新):', {
         days: bucketsResponse.buckets.length,
-        total: bucketsResponse.totalCount,
+        total: totalCount,
         loadedPages: [...pages.keys()],
       })
     } catch (error) {
+      commitSharedDateFilterBuckets(
+        sharedDateBucketsTarget,
+        null,
+        t('gallery.toolbar.dateFilter.loadFailed')
+      )
       console.error('Failed to load timeline data:', error)
       store.setError(t('gallery.timeline.loadFailed'))
     } finally {
@@ -461,13 +690,19 @@ export function useGalleryData() {
     await refreshPagedAssetQuery()
   }
 
-  async function refreshCurrentQuery() {
+  async function refreshCurrentQuery({
+    refreshScopeMeta = true,
+    preserveVisibleRange = true,
+  }: {
+    refreshScopeMeta?: boolean
+    preserveVisibleRange?: boolean
+  } = {}) {
     if (store.isTimelineMode) {
-      await refreshTimelineData()
+      await refreshTimelineData({ refreshScopeMeta, preserveVisibleRange })
       return
     }
 
-    await refreshPagedAssetQuery()
+    await refreshPagedAssetQuery({ refreshScopeMeta, preserveVisibleRange })
   }
 
   /**
@@ -481,15 +716,18 @@ export function useGalleryData() {
     }
 
     // 仅当缓存非空且各维度数据（资产页、时间线、几何元数据）均满足当前视图时才免请求复用
-    const hasAssets = store.totalCount > 0 && store.paginatedAssets.size > 0
+    const requiresLayoutMeta = store.isCompactWindow || store.view.mode !== 'list'
+    const hasAssets = requiresLayoutMeta || (store.totalCount > 0 && store.paginatedAssets.size > 0)
     const hasTimeline =
       !store.isTimelineMode || (store.totalCount > 0 && store.timelineBuckets.length > 0)
-    const requiresLayoutMeta = store.isCompactWindow || store.view.mode !== 'list'
     const hasLayoutMeta =
       !requiresLayoutMeta ||
       (store.totalCount > 0 && store.layoutMetaItems.length === store.totalCount)
 
     if (hasAssets && hasTimeline && hasLayoutMeta) {
+      if (requiresLayoutMeta && store.totalCount > 0 && store.paginatedAssets.size === 0) {
+        preheatCanvasPages(store.totalCount, store.queryVersion, false)
+      }
       return
     }
 
@@ -623,6 +861,8 @@ export function useGalleryData() {
     loadTimelineData,
     loadAllAssets,
     refreshCurrentQuery,
+    refreshDimensionOptions,
+    refreshDateFilterBuckets,
     ensureCurrentQueryLoaded,
     scheduleNotificationRefresh,
     cancelNotificationRefresh,

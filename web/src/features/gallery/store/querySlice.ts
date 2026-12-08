@@ -1,5 +1,6 @@
 import { ref, reactive, shallowRef } from 'vue'
 import type { Asset, AssetLayoutMetaItem, Tag, TimelineBucket } from '../types'
+import type { DimensionFilterOptions } from '../api/dto'
 
 export type GalleryQueryStatus = 'idle' | 'loading' | 'refreshing' | 'error'
 
@@ -19,6 +20,14 @@ export function createQuerySlice() {
   const hasNextPage = ref(false)
   const queryVersion = ref(0)
   const hasInitialQueried = ref(false)
+  const dimensionOptions = shallowRef<DimensionFilterOptions | null>(null)
+  const dimensionOptionsScope = ref<string | null>(null)
+  const dimensionOptionsError = ref<string | null>(null)
+  const dimensionOptionsVersion = ref(0)
+  const dateFilterBuckets = shallowRef<TimelineBucket[] | null>(null)
+  const dateFilterBucketsScope = ref<string | null>(null)
+  const dateFilterBucketsError = ref<string | null>(null)
+  const dateFilterBucketsVersion = ref(0)
   const dyeCodeAssetIds = ref<Set<number>>(new Set())
   const loadedDyeCodeAssetIds = ref<Set<number>>(new Set())
   const dyeCodeVersion = ref(0)
@@ -56,6 +65,40 @@ export function createQuerySlice() {
   const layoutGeometryVersion = ref(0)
   // 审片评分/弃用等原地视觉更新递增该版本号，只刷新受影响槽位而不触发重排。
   const layoutVisualVersion = ref(0)
+
+  function setDimensionOptions(
+    scope: string,
+    options: DimensionFilterOptions | null,
+    error: string | null = null
+  ) {
+    dimensionOptionsScope.value = scope
+    dimensionOptions.value = options
+    dimensionOptionsError.value = error
+  }
+
+  function beginDimensionOptionsRequest(scope: string): number {
+    const previous = dimensionOptionsScope.value === scope ? dimensionOptions.value : null
+    setDimensionOptions(scope, previous)
+    dimensionOptionsVersion.value += 1
+    return dimensionOptionsVersion.value
+  }
+
+  function setDateFilterBuckets(
+    scope: string,
+    buckets: TimelineBucket[] | null,
+    error: string | null = null
+  ) {
+    dateFilterBucketsScope.value = scope
+    dateFilterBuckets.value = buckets
+    dateFilterBucketsError.value = error
+  }
+
+  function beginDateFilterBucketsRequest(scope: string): number {
+    const previous = dateFilterBucketsScope.value === scope ? dateFilterBuckets.value : null
+    setDateFilterBuckets(scope, previous)
+    dateFilterBucketsVersion.value += 1
+    return dateFilterBucketsVersion.value
+  }
 
   function setLayoutMetaItems(items: AssetLayoutMetaItem[]) {
     layoutMetaItems.value = items
@@ -291,6 +334,14 @@ export function createQuerySlice() {
     hasNextPage.value = false
     queryVersion.value = 0
     hasInitialQueried.value = false
+    dimensionOptions.value = null
+    dimensionOptionsScope.value = null
+    dimensionOptionsError.value = null
+    dimensionOptionsVersion.value += 1
+    dateFilterBuckets.value = null
+    dateFilterBucketsScope.value = null
+    dateFilterBucketsError.value = null
+    dateFilterBucketsVersion.value += 1
 
     clearTimelineData()
     clearPaginatedAssets()
@@ -308,6 +359,18 @@ export function createQuerySlice() {
     hasNextPage,
     queryVersion,
     hasInitialQueried,
+    dimensionOptions,
+    dimensionOptionsScope,
+    dimensionOptionsError,
+    dimensionOptionsVersion,
+    beginDimensionOptionsRequest,
+    setDimensionOptions,
+    dateFilterBuckets,
+    dateFilterBucketsScope,
+    dateFilterBucketsError,
+    dateFilterBucketsVersion,
+    beginDateFilterBucketsRequest,
+    setDateFilterBuckets,
     dyeCodeAssetIds,
     loadedDyeCodeAssetIds,
     dyeCodeVersion,

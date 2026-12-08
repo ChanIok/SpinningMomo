@@ -1,9 +1,10 @@
-import { computed, ref, shallowRef, watch } from 'vue'
-import { CalendarDate } from '@internationalized/date'
-import type { DateRange, DateValue } from 'reka-ui'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { useGalleryStore } from '../store'
-import type { AssetFilter, AssetShape, AssetType, ReviewFlag } from '../types'
+import { findMatchingDatePreset, getDatePresets, type DatePresetId } from '../dateFilters'
+import { toDimensionFilterScope } from '../queryFilters'
+import { useGalleryData } from './useGalleryData'
+import type { AssetFilter, AspectRatioId, ResolutionTierId, AssetType, ReviewFlag } from '../types'
 
 export const COLOR_DISTANCE_MIN = 1
 export const COLOR_DISTANCE_MAX = 60
@@ -19,6 +20,7 @@ function normalizeRatings(ratings?: number[]): number[] {
 export function useGalleryFilterControls() {
   const { t, locale } = useI18n()
   const store = useGalleryStore()
+  const galleryData = useGalleryData()
 
   const filter = computed(() => store.filter)
   const searchQuery = computed(() => filter.value.searchQuery || '')
@@ -37,14 +39,44 @@ export function useGalleryFilterControls() {
   const draftColorDistance = ref(activeColorDistance.value)
   const draftColorSimilaritySorting = ref(store.sortBy === 'colorSimilarity')
   const datePopoverOpen = ref(false)
-  const draftDateRange = shallowRef<DateRange>({ start: undefined, end: undefined })
+  const preferredDatePresetId = ref<DatePresetId | null>(null)
 
+  const hasDimensionFilters = computed(
+    () =>
+      (filter.value.aspectRatios?.length ?? 0) > 0 ||
+      (filter.value.resolutionTiers?.length ?? 0) > 0
+  )
+  const browseScopeKey = computed(() =>
+    JSON.stringify(toDimensionFilterScope(filter.value, store.includeSubfolders))
+  )
+  const dimensionOptions = computed(() =>
+    store.dimensionOptionsScope === browseScopeKey.value ? store.dimensionOptions : null
+  )
+  const dimensionOptionsError = computed(() =>
+    store.dimensionOptionsScope === browseScopeKey.value ? store.dimensionOptionsError : null
+  )
+  const dimensionOptionsLoading = computed(
+    () => dimensionOptions.value === null && dimensionOptionsError.value === null
+  )
+  const dateFilterBuckets = computed(() =>
+    store.dateFilterBucketsScope === browseScopeKey.value ? store.dateFilterBuckets : null
+  )
+  const dateFilterBucketsError = computed(() =>
+    store.dateFilterBucketsScope === browseScopeKey.value ? store.dateFilterBucketsError : null
+  )
+  const dateFilterBucketsLoading = computed(
+    () => dateFilterBuckets.value === null && dateFilterBucketsError.value === null
+  )
+
+  const hasActiveDateFilter = computed(
+    () => activeDateFrom.value !== undefined || activeDateTo.value !== undefined
+  )
   const activeFilterCount = computed(() => {
     return [
       Boolean(searchQuery.value),
-      activeDateFrom.value !== undefined || activeDateTo.value !== undefined,
+      hasActiveDateFilter.value,
       filter.value.type !== undefined,
-      filter.value.shape !== undefined,
+      hasDimensionFilters.value,
       selectedRatings.value.length > 0,
       filter.value.reviewFlag !== undefined,
       Boolean(filter.value.colorHex),
@@ -53,52 +85,35 @@ export function useGalleryFilterControls() {
   const hasAttributeFilters = computed(() => activeFilterCount.value > 0)
 
   const typeFilterLabel = computed(() => getTypeLabel(filter.value.type))
-  const shapeFilterLabel = computed(() => getShapeLabel(filter.value.shape))
   const ratingFilterLabel = computed(() => getRatingLabel(selectedRatings.value))
   const reviewFlagFilterLabel = computed(() => getReviewFlagLabel(filter.value.reviewFlag))
 
-  const displayDateRangeMillis = computed(() => {
-    const draftStart = draftDateRange.value.start
-    if (draftStart) {
-      const draftEnd = draftDateRange.value.end ?? draftStart
-      const [rangeStart, rangeEnd] = orderRangeDates(draftStart, draftEnd)
-      return {
-        from: calendarDateToLocalStartMillis(rangeStart),
-        to: calendarDateToExclusiveEndMillis(rangeEnd),
-      }
+  const activeDatePreset = computed(() => {
+    if (!hasActiveDateFilter.value) {
+      return null
     }
-
-    return {
-      from: activeDateFrom.value,
-      to: activeDateTo.value,
-    }
+    return findMatchingDatePreset(
+      getDatePresets(locale.value),
+      activeDateFrom.value,
+      activeDateTo.value,
+      preferredDatePresetId.value
+    )
   })
-  const displayDateFilterLabel = computed(() =>
-    getDateFilterLabel(displayDateRangeMillis.value.from, displayDateRangeMillis.value.to)
-  )
-  const hasDisplayDateRange = computed(
-    () =>
-      displayDateRangeMillis.value.from !== undefined ||
-      displayDateRangeMillis.value.to !== undefined
-  )
+  const activeDatePresetId = computed(() => activeDatePreset.value?.id ?? null)
+  const dateFilterLabel = computed(() => {
+    if (activeDatePreset.value) {
+      return t(activeDatePreset.value.i18nKey)
+    }
+    return getDateFilterLabel(activeDateFrom.value, activeDateTo.value)
+  })
 
   function syncFilterDrafts() {
     draftColorHex.value = activeColorHex.value || '#FFFFFF'
     draftColorDistance.value = activeColorDistance.value
     draftColorSimilaritySorting.value = store.sortBy === 'colorSimilarity'
-    draftDateRange.value = {
-      start: millisToCalendarDate(activeDateFrom.value),
-      end: millisToCalendarDate(activeDateTo.value, true),
-    }
   }
 
   watch(colorPopoverOpen, (open) => {
-    if (open) {
-      syncFilterDrafts()
-    }
-  })
-
-  watch(datePopoverOpen, (open) => {
     if (open) {
       syncFilterDrafts()
     }
@@ -108,13 +123,6 @@ export function useGalleryFilterControls() {
     if (type === 'photo') return t('gallery.toolbar.filter.type.photo')
     if (type === 'video') return t('gallery.toolbar.filter.type.video')
     return t('gallery.toolbar.filters.fileType')
-  }
-
-  function getShapeLabel(shape?: AssetShape): string {
-    if (shape === 'landscape') return t('gallery.toolbar.filter.shape.landscape')
-    if (shape === 'portrait') return t('gallery.toolbar.filter.shape.portrait')
-    if (shape === 'square') return t('gallery.toolbar.filter.shape.square')
-    return t('gallery.toolbar.filters.shape')
   }
 
   function getRatingLabel(ratings: number[]): string {
@@ -149,31 +157,6 @@ export function useGalleryFilterControls() {
     return t('gallery.toolbar.filters.reviewFlag')
   }
 
-  function millisToCalendarDate(value?: number, exclusiveEnd = false): DateValue | undefined {
-    if (value === undefined) return undefined
-
-    const date = new Date(exclusiveEnd ? value - 1 : value)
-    if (!Number.isFinite(date.getTime())) return undefined
-
-    return new CalendarDate(
-      date.getFullYear(),
-      date.getMonth() + 1,
-      date.getDate()
-    ) as unknown as DateValue
-  }
-
-  function calendarDateToLocalStartMillis(date: DateValue): number {
-    return new Date(date.year, date.month - 1, date.day).getTime()
-  }
-
-  function calendarDateToExclusiveEndMillis(date: DateValue): number {
-    return new Date(date.year, date.month - 1, date.day + 1).getTime()
-  }
-
-  function orderRangeDates(start: DateValue, end: DateValue): [DateValue, DateValue] {
-    return start.compare(end) <= 0 ? [start, end] : [end, start]
-  }
-
   function formatDateMillis(value?: number, exclusiveEnd = false): string {
     if (value === undefined) return ''
 
@@ -206,32 +189,32 @@ export function useGalleryFilterControls() {
     return t('gallery.toolbar.dateFilter.toLabel', { to: toLabel })
   }
 
-  function onDateRangeChange(value: DateRange) {
-    draftDateRange.value = value
-  }
-
-  function applyDateFilter() {
-    const start = draftDateRange.value.start
-    if (!start) {
-      clearDateFilter()
-      return
-    }
-
-    const end = draftDateRange.value.end ?? start
-    const [rangeStart, rangeEnd] = orderRangeDates(start, end)
+  function setDateFilterRange(payload: {
+    createdAtFrom?: number
+    createdAtTo?: number
+    presetId?: DatePresetId | null
+  }) {
+    preferredDatePresetId.value = payload.presetId ?? null
     store.setFilter({
-      createdAtFrom: calendarDateToLocalStartMillis(rangeStart),
-      createdAtTo: calendarDateToExclusiveEndMillis(rangeEnd),
+      createdAtFrom: payload.createdAtFrom,
+      createdAtTo: payload.createdAtTo,
     })
-    datePopoverOpen.value = false
   }
 
   function clearDateFilter(event?: Event) {
     event?.preventDefault()
     event?.stopPropagation()
+    preferredDatePresetId.value = null
     store.setFilter({ createdAtFrom: undefined, createdAtTo: undefined })
-    draftDateRange.value = { start: undefined, end: undefined }
     datePopoverOpen.value = false
+  }
+
+  function retryDimensionOptions() {
+    void galleryData.refreshDimensionOptions(true)
+  }
+
+  function retryDateFilterBuckets() {
+    void galleryData.refreshDateFilterBuckets(true)
   }
 
   function keepDatePopoverForCalendarSelect(event: CustomEvent<{ originalEvent?: Event }>) {
@@ -270,16 +253,18 @@ export function useGalleryFilterControls() {
     store.setFilter({ type: undefined })
   }
 
-  function onShapeFilterChange(value: string | number | bigint | Record<string, any> | null) {
-    const stringValue = String(value || 'all')
-    const shape = stringValue === 'all' ? undefined : (stringValue as AssetShape)
-    store.setFilter({ shape })
+  function setAspectRatios(aspectRatios: AspectRatioId[] | undefined) {
+    store.setFilter({ aspectRatios })
   }
 
-  function clearShapeFilter(event?: Event) {
+  function setResolutionTiers(resolutionTiers: ResolutionTierId[] | undefined) {
+    store.setFilter({ resolutionTiers })
+  }
+
+  function clearDimensionFilters(event?: Event) {
     event?.preventDefault()
     event?.stopPropagation()
-    store.setFilter({ shape: undefined })
+    store.setFilter({ aspectRatios: undefined, resolutionTiers: undefined })
   }
 
   function onReviewFlagChange(value: string | number | bigint | Record<string, any> | null) {
@@ -345,7 +330,8 @@ export function useGalleryFilterControls() {
       createdAtFrom: undefined,
       createdAtTo: undefined,
       type: undefined,
-      shape: undefined,
+      aspectRatios: undefined,
+      resolutionTiers: undefined,
       ratings: undefined,
       reviewFlag: undefined,
       colorHex: undefined,
@@ -354,7 +340,7 @@ export function useGalleryFilterControls() {
     draftColorHex.value = '#FFFFFF'
     draftColorDistance.value = COLOR_DISTANCE_DEFAULT
     draftColorSimilaritySorting.value = false
-    draftDateRange.value = { start: undefined, end: undefined }
+    preferredDatePresetId.value = null
   }
 
   return {
@@ -364,9 +350,20 @@ export function useGalleryFilterControls() {
     activeColorDistance,
     activeDateFrom,
     activeDateTo,
+    hasActiveDateFilter,
+    activeDatePresetId,
+    dateFilterLabel,
+    dateFilterBuckets,
+    dateFilterBucketsError,
+    dateFilterBucketsLoading,
+    retryDateFilterBuckets,
     selectedRatings,
     typeFilterLabel,
-    shapeFilterLabel,
+    hasDimensionFilters,
+    dimensionOptions,
+    dimensionOptionsError,
+    dimensionOptionsLoading,
+    retryDimensionOptions,
     ratingFilterLabel,
     reviewFlagFilterLabel,
     activeFilterCount,
@@ -376,12 +373,8 @@ export function useGalleryFilterControls() {
     draftColorDistance,
     draftColorSimilaritySorting,
     datePopoverOpen,
-    draftDateRange,
-    displayDateFilterLabel,
-    hasDisplayDateRange,
     syncFilterDrafts,
-    onDateRangeChange,
-    applyDateFilter,
+    setDateFilterRange,
     clearDateFilter,
     keepDatePopoverForCalendarSelect,
     updateSearchQuery,
@@ -389,8 +382,9 @@ export function useGalleryFilterControls() {
     clearSearchFromTrigger,
     onTypeFilterChange,
     clearTypeFilter,
-    onShapeFilterChange,
-    clearShapeFilter,
+    setAspectRatios,
+    setResolutionTiers,
+    clearDimensionFilters,
     onReviewFlagChange,
     clearReviewFlagFilter,
     isRatingSelected,

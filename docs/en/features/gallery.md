@@ -6,7 +6,7 @@ A local tool for browsing, filtering, and organizing your photos and videos.
 
 - **Views**: Grid, Masonry, List, and Adaptive (equal-height rows that fill the width while keeping each photo's original aspect ratio).
 - **Date Grouping**: Group by month or day. Grid and Adaptive views only.
-- **Filters**: Folder, tag, source, file type, shape (landscape / portrait / square), rating, reject flag, dominant color, date range, and file name — all combinable.
+- **Filters**: Folder, tag, source, file type, dimensions (resolution / aspect ratio), rating, reject flag, dominant color, date range, and file name — all combinable.
 - **Sorting**: Created date, name, resolution, size.
 
 ## Culling & Organizing

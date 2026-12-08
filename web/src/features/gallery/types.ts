@@ -2,6 +2,8 @@
 // 基于 React 版本，去掉 React 特定的 Props 类型
 
 import type { GalleryInputType } from './input'
+import type { AspectRatioId, ResolutionTierId } from './dimensionFilters'
+export type { AspectRatioId, ResolutionTierId } from './dimensionFilters'
 
 // ============= 核心数据类型 =============
 
@@ -35,8 +37,6 @@ export interface Asset {
 
 // 资产类型枚举
 export type AssetType = 'photo' | 'video' | 'live_photo' | 'unknown'
-
-export type AssetShape = 'landscape' | 'portrait' | 'square'
 
 export type ReviewFlag = 'none' | 'picked' | 'rejected'
 
@@ -135,7 +135,8 @@ export type SortOrder = 'asc' | 'desc'
 // 筛选器
 export interface AssetFilter {
   type?: AssetType // photo, video, live_photo, unknown
-  shape?: AssetShape
+  aspectRatios?: AspectRatioId[]
+  resolutionTiers?: ResolutionTierId[]
   searchQuery?: string
   folderId?: string
   createdAtFrom?: number

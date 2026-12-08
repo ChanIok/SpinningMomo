@@ -8,6 +8,9 @@
 namespace features::gallery::asset::service {
 
 // 查询服务
+auto get_dimension_filter_options(core::AppState& app_state, const DimensionFilterScope& scope)
+    -> std::expected<DimensionFilterOptions, std::string>;
+
 auto query_assets(core::AppState& app_state, const QueryAssetsParams& params)
     -> std::expected<ListResponse, std::string>;
 

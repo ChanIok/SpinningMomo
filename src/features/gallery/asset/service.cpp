@@ -5,6 +5,7 @@
 #include "core/database/database.hpp"
 #include "core/database/types.hpp"
 #include "core/state/app_state.hpp"
+#include "features/gallery/asset/dimension_filter.hpp"
 #include "features/gallery/asset/query_support.hpp"
 #include "features/gallery/asset/repository.hpp"
 #include "features/gallery/asset/thumbnail.hpp"
@@ -76,6 +77,42 @@ auto trim_ascii_copy(std::string_view value) -> std::string {
 }
 
 // ============= 查询服务实现 =============
+
+auto get_dimension_filter_options(core::AppState& app_state, const DimensionFilterScope& scope)
+    -> std::expected<DimensionFilterOptions, std::string> {
+  QueryAssetsFilters filters;
+  filters.folder_id = scope.folder_id;
+  filters.include_subfolders = scope.include_subfolders;
+  filters.tag_ids = scope.tag_ids;
+  filters.tag_match_mode = scope.tag_match_mode;
+  auto where_result = query_support::build_unified_where_clause(filters);
+  if (!where_result) return std::unexpected(where_result.error());
+  const auto& [where_clause, params] = *where_result;
+
+  struct Dimensions {
+    std::int32_t width;
+    std::int32_t height;
+  };
+  // 覆盖整个浏览范围，重复尺寸只需归类一次，不受分页或尺寸选择影响。
+  auto dimensions = core::database::query<Dimensions>(
+      app_state,
+      std::format("SELECT DISTINCT width, height FROM assets {} AND width > 0 AND height > 0",
+                  where_clause),
+      params);
+  if (!dimensions) return std::unexpected(dimensions.error());
+
+  std::set<std::string> aspect_ratios;
+  std::set<std::string> resolution_tiers;
+  for (const auto& item : *dimensions) {
+    const auto classified = dimension_filter::classify(item.width, item.height);
+    aspect_ratios.emplace(classified.aspect_ratio);
+    resolution_tiers.emplace(classified.resolution_tier);
+  }
+  return DimensionFilterOptions{
+      .aspect_ratios = {aspect_ratios.begin(), aspect_ratios.end()},
+      .resolution_tiers = {resolution_tiers.begin(), resolution_tiers.end()},
+  };
+}
 
 // 统一的资产查询函数
 auto query_assets(core::AppState& app_state, const QueryAssetsParams& params)
@@ -236,7 +273,8 @@ auto get_timeline_buckets(core::AppState& app_state, const TimelineBucketsParams
   filters.created_at_from = params.created_at_from;
   filters.created_at_to = params.created_at_to;
   filters.type = params.type;
-  filters.shape = params.shape;
+  filters.aspect_ratios = params.aspect_ratios;
+  filters.resolution_tiers = params.resolution_tiers;
   filters.search = params.search;
   filters.ratings = params.ratings;
   filters.review_flag = params.review_flag;
@@ -320,7 +358,8 @@ auto get_assets_by_month(core::AppState& app_state, const GetAssetsByMonthParams
   query_params.filters.created_at_from = params.created_at_from;
   query_params.filters.created_at_to = params.created_at_to;
   query_params.filters.type = params.type;
-  query_params.filters.shape = params.shape;
+  query_params.filters.aspect_ratios = params.aspect_ratios;
+  query_params.filters.resolution_tiers = params.resolution_tiers;
   query_params.filters.search = params.search;
   query_params.filters.ratings = params.ratings;
   query_params.filters.review_flag = params.review_flag;

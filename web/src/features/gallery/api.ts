@@ -16,6 +16,8 @@ import type {
   QueryAssetsResponse,
   QueryAssetLayoutMetaParams,
   QueryAssetLayoutMetaResponse,
+  DimensionFilterScope,
+  DimensionFilterOptions,
   AssetMainColor,
   TagStats,
   HomeStats,
@@ -201,6 +203,12 @@ export function queryAssets(params: QueryAssetsParams): Promise<QueryAssetsRespo
   return call<QueryAssetsResponse>('gallery.queryAssets', params)
 }
 
+export function getDimensionFilterOptions(
+  scope: DimensionFilterScope
+): Promise<DimensionFilterOptions> {
+  return call<DimensionFilterOptions>('gallery.getDimensionFilterOptions', scope)
+}
+
 export function queryAssetLayoutMeta(
   params: QueryAssetLayoutMetaParams
 ): Promise<QueryAssetLayoutMetaResponse> {
@@ -289,6 +297,7 @@ export const galleryApi = {
   removeFolderWatch,
   queryAssets,
   queryAssetLayoutMeta,
+  getDimensionFilterOptions,
   getAssetMainColors,
 
   // 时间线查询

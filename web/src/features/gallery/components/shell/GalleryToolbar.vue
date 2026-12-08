@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useElementSize } from '@vueuse/core'
 import { Button } from '@/components/ui/button'
@@ -7,10 +7,11 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Slider } from '@/components/ui/slider'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { RangeCalendar } from '@/components/ui/range-calendar'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area'
 import ColorPicker from '@/components/ui/color-picker/ColorPicker.vue'
+import DateFilterContent from '../filters/DateFilterContent.vue'
+import DimensionFilterContent from '../filters/DimensionFilterContent.vue'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -33,7 +34,7 @@ import {
   Palette,
   Search,
   Settings,
-  Square,
+  SquareDimensions,
   Star,
   Tag,
   Type,
@@ -52,7 +53,7 @@ const emit = defineEmits<{
   'open-preferences': []
 }>()
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const router = useRouter()
 const settingsStore = useSettingsStore()
 const filterControls = useGalleryFilterControls()
@@ -62,6 +63,15 @@ const {
   filter,
   searchQuery,
   activeColorHex,
+  activeDateFrom,
+  activeDateTo,
+  hasActiveDateFilter,
+  activeDatePresetId,
+  dateFilterLabel,
+  dateFilterBuckets,
+  dateFilterBucketsError,
+  dateFilterBucketsLoading,
+  retryDateFilterBuckets,
   selectedRatings,
   typeFilterLabel,
   ratingFilterLabel,
@@ -72,11 +82,7 @@ const {
   draftColorDistance,
   draftColorSimilaritySorting,
   datePopoverOpen,
-  draftDateRange,
-  displayDateFilterLabel,
-  hasDisplayDateRange,
-  onDateRangeChange,
-  applyDateFilter,
+  setDateFilterRange,
   clearDateFilter,
   keepDatePopoverForCalendarSelect,
   updateSearchQuery,
@@ -84,9 +90,14 @@ const {
   clearSearchFromTrigger,
   onTypeFilterChange,
   clearTypeFilter,
-  shapeFilterLabel,
-  onShapeFilterChange,
-  clearShapeFilter,
+  hasDimensionFilters,
+  setAspectRatios,
+  setResolutionTiers,
+  dimensionOptions,
+  dimensionOptionsLoading,
+  dimensionOptionsError,
+  retryDimensionOptions,
+  clearDimensionFilters,
   onReviewFlagChange,
   clearReviewFlagFilter,
   isRatingSelected,
@@ -149,6 +160,13 @@ const isFilterCompact = computed(
 )
 
 const filterScrollAreaRef = ref<InstanceType<typeof ScrollArea> | null>(null)
+const dateFilterContentRef = ref<InstanceType<typeof DateFilterContent> | null>(null)
+
+watch(datePopoverOpen, (open) => {
+  if (!open) {
+    dateFilterContentRef.value?.resetDraft(true)
+  }
+})
 
 function handleFilterWheel(event: WheelEvent) {
   const el = filterScrollAreaRef.value?.viewportElement
@@ -474,14 +492,14 @@ function handleToolbarContextMenu(event: MouseEvent) {
                   <Popover v-model:open="datePopoverOpen">
                     <PopoverTrigger as-child>
                       <Button
-                        :variant="hasDisplayDateRange ? 'toolbarFilterActive' : 'toolbarFilter'"
+                        :variant="hasActiveDateFilter ? 'toolbarFilterActive' : 'toolbarFilter'"
                         :size="isFilterCompact ? 'icon-sm' : 'filter-sm'"
                       >
                         <CalendarClock class="h-4 w-4" />
                         <template v-if="!isFilterCompact">
-                          <span class="min-w-0 truncate">{{ displayDateFilterLabel }}</span>
+                          <span class="min-w-0 truncate">{{ dateFilterLabel }}</span>
                           <span
-                            v-if="hasDisplayDateRange"
+                            v-if="hasActiveDateFilter"
                             class="-mr-1 rounded p-0.5 hover:text-foreground"
                             @pointerdown.stop.prevent
                             @click="clearDateFilter"
@@ -494,52 +512,29 @@ function handleToolbarContextMenu(event: MouseEvent) {
                     </PopoverTrigger>
                     <PopoverContent
                       align="start"
-                      class="w-auto p-3"
+                      class="w-[304px] max-w-[calc(100vw-2rem)] p-3"
                       @focus-outside="keepDatePopoverForCalendarSelect"
                       @interact-outside="keepDatePopoverForCalendarSelect"
                     >
-                      <div class="space-y-3">
-                        <div class="flex items-center justify-between gap-3">
-                          <div class="min-w-0">
-                            <p class="text-xs font-medium">
-                              {{ t('gallery.toolbar.dateFilter.title') }}
-                            </p>
-                            <p class="truncate text-[11px] text-muted-foreground">
-                              {{ displayDateFilterLabel }}
-                            </p>
-                          </div>
-                        </div>
-
-                        <RangeCalendar
-                          :model-value="draftDateRange"
-                          @update:model-value="onDateRangeChange"
-                          :locale="locale"
-                          initial-focus
-                          class="p-0"
-                        />
-
-                        <div class="flex justify-end gap-2">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            class="h-7 px-3 text-xs"
-                            @click="clearDateFilter"
-                          >
-                            {{ t('gallery.toolbar.dateFilter.clear') }}
-                          </Button>
-                          <Button size="sm" class="h-7 px-3 text-xs" @click="applyDateFilter">
-                            {{ t('gallery.toolbar.dateFilter.apply') }}
-                          </Button>
-                        </div>
-                      </div>
+                      <DateFilterContent
+                        ref="dateFilterContentRef"
+                        :created-at-from="activeDateFrom"
+                        :created-at-to="activeDateTo"
+                        :active-preset-id="activeDatePresetId"
+                        :buckets="dateFilterBuckets"
+                        :loading="dateFilterBucketsLoading"
+                        :error="dateFilterBucketsError"
+                        @update:range="setDateFilterRange"
+                        @retry="retryDateFilterBuckets"
+                      />
                     </PopoverContent>
                   </Popover>
                 </span>
               </TooltipTrigger>
               <TooltipContent v-if="isFilterCompact" side="bottom">
                 {{
-                  hasDisplayDateRange
-                    ? `${t('gallery.toolbar.filters.date')}: ${displayDateFilterLabel}`
+                  hasActiveDateFilter
+                    ? `${t('gallery.toolbar.filters.date')}: ${dateFilterLabel}`
                     : t('gallery.toolbar.filters.date')
                 }}
               </TooltipContent>
@@ -548,55 +543,48 @@ function handleToolbarContextMenu(event: MouseEvent) {
             <Tooltip>
               <TooltipTrigger as-child>
                 <span class="inline-flex">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger as-child>
+                  <Popover>
+                    <PopoverTrigger as-child>
                       <Button
-                        :variant="filter.shape ? 'toolbarFilterActive' : 'toolbarFilter'"
+                        :variant="hasDimensionFilters ? 'toolbarFilterActive' : 'toolbarFilter'"
                         :size="isFilterCompact ? 'icon-sm' : 'filter-sm'"
+                        :aria-label="t('gallery.toolbar.filters.dimensions')"
                       >
-                        <Square class="h-4 w-4" />
+                        <SquareDimensions class="h-4 w-4" />
                         <template v-if="!isFilterCompact">
-                          <span class="min-w-0 truncate">{{ shapeFilterLabel }}</span>
+                          <span>{{ t('gallery.toolbar.filters.dimensions') }}</span>
                           <span
-                            v-if="filter.shape"
+                            v-if="hasDimensionFilters"
                             class="-mr-1 rounded p-0.5 hover:text-foreground"
                             @pointerdown.stop.prevent
-                            @click="clearShapeFilter"
+                            @click="clearDimensionFilters"
                           >
                             <X class="h-3.5 w-3.5" />
                           </span>
                           <ChevronDown v-else class="-ml-0.5 size-3" />
                         </template>
                       </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start" class="w-40">
-                      <DropdownMenuRadioGroup
-                        :model-value="filter.shape || 'all'"
-                        @update:model-value="onShapeFilterChange"
-                      >
-                        <DropdownMenuRadioItem value="all">
-                          {{ t('gallery.toolbar.filter.shape.all') }}
-                        </DropdownMenuRadioItem>
-                        <DropdownMenuRadioItem value="landscape">
-                          {{ t('gallery.toolbar.filter.shape.landscape') }}
-                        </DropdownMenuRadioItem>
-                        <DropdownMenuRadioItem value="portrait">
-                          {{ t('gallery.toolbar.filter.shape.portrait') }}
-                        </DropdownMenuRadioItem>
-                        <DropdownMenuRadioItem value="square">
-                          {{ t('gallery.toolbar.filter.shape.square') }}
-                        </DropdownMenuRadioItem>
-                      </DropdownMenuRadioGroup>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="start"
+                      class="max-h-[min(600px,calc(100dvh-6rem))] w-[320px] max-w-[calc(100vw-2rem)] overflow-y-auto p-3"
+                    >
+                      <DimensionFilterContent
+                        :options="dimensionOptions"
+                        :loading="dimensionOptionsLoading"
+                        :error="dimensionOptionsError"
+                        @retry="retryDimensionOptions"
+                        :aspect-ratios="filter.aspectRatios"
+                        :resolution-tiers="filter.resolutionTiers"
+                        @update:aspect-ratios="setAspectRatios"
+                        @update:resolution-tiers="setResolutionTiers"
+                      />
+                    </PopoverContent>
+                  </Popover>
                 </span>
               </TooltipTrigger>
               <TooltipContent v-if="isFilterCompact" side="bottom">
-                {{
-                  filter.shape
-                    ? `${t('gallery.toolbar.filters.shape')}: ${shapeFilterLabel}`
-                    : t('gallery.toolbar.filters.shape')
-                }}
+                {{ t('gallery.toolbar.filters.dimensions') }}
               </TooltipContent>
             </Tooltip>
 

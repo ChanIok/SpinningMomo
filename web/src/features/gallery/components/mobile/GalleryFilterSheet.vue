@@ -5,36 +5,49 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { MobileDrawer } from '@/components/ui/mobile-drawer'
-import { RangeCalendar } from '@/components/ui/range-calendar'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Slider } from '@/components/ui/slider'
 import ColorPicker from '@/components/ui/color-picker/ColorPicker.vue'
+import DateFilterContent from '../filters/DateFilterContent.vue'
+import DimensionFilterContent from '../filters/DimensionFilterContent.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useGalleryFilterControls } from '../../composables'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ 'update:open': [value: boolean] }>()
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 const {
   filter,
   searchQuery,
   activeColorHex,
   activeColorDistance,
+  activeDateFrom,
+  activeDateTo,
+  hasActiveDateFilter,
+  activeDatePresetId,
+  dateFilterLabel,
+  dateFilterBuckets,
+  dateFilterBucketsLoading,
+  dateFilterBucketsError,
+  retryDateFilterBuckets,
   selectedRatings,
   draftColorHex,
   draftColorDistance,
   draftColorSimilaritySorting,
-  draftDateRange,
-  displayDateFilterLabel,
   hasAttributeFilters,
-  onDateRangeChange,
-  applyDateFilter,
+  setDateFilterRange,
   clearDateFilter,
   updateSearchQuery,
   clearSearch,
   onTypeFilterChange,
-  onShapeFilterChange,
+  setAspectRatios,
+  setResolutionTiers,
+  clearDimensionFilters,
+  dimensionOptions,
+  dimensionOptionsLoading,
+  dimensionOptionsError,
+  retryDimensionOptions,
   onReviewFlagChange,
   isRatingSelected,
   toggleRatingFilter,
@@ -48,15 +61,13 @@ const {
   COLOR_DISTANCE_MAX,
 } = useGalleryFilterControls()
 
+const dateFilterContentRef = ref<InstanceType<typeof DateFilterContent> | null>(null)
+const dimensionFilterContentRef = ref<InstanceType<typeof DimensionFilterContent> | null>(null)
 const dateExpanded = ref(false)
 const colorExpanded = ref(false)
 
-const hasActiveDateFilter = computed(
-  () => filter.value.createdAtFrom !== undefined || filter.value.createdAtTo !== undefined
-)
-
 const dateFilterSummary = computed(() =>
-  hasActiveDateFilter.value ? displayDateFilterLabel.value : t('gallery.toolbar.dateFilter.none')
+  hasActiveDateFilter.value ? dateFilterLabel.value : t('gallery.toolbar.dateFilter.none')
 )
 
 const colorFilterSummary = computed(() =>
@@ -70,6 +81,8 @@ watch(
   (open) => {
     if (open) {
       syncFilterDrafts()
+      dateFilterContentRef.value?.resetDraft(true)
+      dimensionFilterContentRef.value?.resetDraft()
       dateExpanded.value = false
       colorExpanded.value = false
     }
@@ -82,10 +95,6 @@ function close() {
 
 function setType(value: string) {
   onTypeFilterChange(value)
-}
-
-function setShape(value: string) {
-  onShapeFilterChange(value)
 }
 
 function setReviewFlag(value: string) {
@@ -115,13 +124,6 @@ const mediaTypeOptions = computed<FilterOption[]>(() => [
   { value: 'all', label: t('gallery.toolbar.filter.type.all') },
   { value: 'photo', label: t('gallery.toolbar.filter.type.photo') },
   { value: 'video', label: t('gallery.toolbar.filter.type.video') },
-])
-
-const shapeOptions = computed<FilterOption[]>(() => [
-  { value: 'all', label: t('gallery.toolbar.filter.shape.all') },
-  { value: 'landscape', label: t('gallery.toolbar.filter.shape.landscape') },
-  { value: 'portrait', label: t('gallery.toolbar.filter.shape.portrait') },
-  { value: 'square', label: t('gallery.toolbar.filter.shape.square') },
 ])
 
 const reviewFlagOptions = computed<ReviewFlagOption[]>(() => [
@@ -205,31 +207,6 @@ const reviewFlagOptions = computed<ReviewFlagOption[]>(() => [
           </div>
         </div>
 
-        <!-- 形状（4 联分段控制器） -->
-        <div class="space-y-2">
-          <label class="text-sm font-medium text-foreground">
-            {{ t('gallery.toolbar.filters.shape') }}
-          </label>
-          <div
-            class="grid grid-cols-4 gap-1 rounded-lg border border-border/30 bg-sidebar-hover/50 p-1"
-          >
-            <button
-              v-for="opt in shapeOptions"
-              :key="opt.value"
-              type="button"
-              class="flex h-8.5 items-center justify-center rounded-md text-xs font-medium transition-colors duration-150"
-              :class="
-                (filter.shape || 'all') === opt.value
-                  ? 'bg-sidebar-accent font-medium text-primary shadow-xs'
-                  : 'text-sidebar-foreground hover:bg-sidebar-hover hover:text-sidebar-accent-foreground'
-              "
-              @click="setShape(opt.value)"
-            >
-              <span>{{ opt.label }}</span>
-            </button>
-          </div>
-        </div>
-
         <!-- 标记状态（3 联分段控制器） -->
         <div class="space-y-2">
           <label class="text-sm font-medium text-foreground">
@@ -305,9 +282,19 @@ const reviewFlagOptions = computed<ReviewFlagOption[]>(() => [
 
         <!-- 日期筛选（统一标题 + 触发卡片） -->
         <div class="space-y-2">
-          <label class="text-sm font-medium text-foreground">
-            {{ t('gallery.toolbar.filters.date') }}
-          </label>
+          <div class="flex items-center justify-between">
+            <label class="text-sm font-medium text-foreground">
+              {{ t('gallery.toolbar.filters.date') }}
+            </label>
+            <button
+              v-if="hasActiveDateFilter"
+              type="button"
+              class="text-xs text-muted-foreground transition-colors hover:text-sidebar-foreground"
+              @click="clearDateFilter()"
+            >
+              {{ t('gallery.toolbar.dateFilter.clear') }}
+            </button>
+          </div>
           <div
             class="rounded-lg border border-border/30 bg-sidebar-hover/50 transition-colors duration-150"
           >
@@ -333,30 +320,37 @@ const reviewFlagOptions = computed<ReviewFlagOption[]>(() => [
               />
             </button>
 
-            <div v-if="dateExpanded" class="space-y-2.5 border-t border-border/30 p-3 pt-2.5">
-              <RangeCalendar
-                :model-value="draftDateRange"
-                :locale="locale"
-                class="mx-auto w-fit origin-top scale-95 p-0"
-                @update:model-value="onDateRangeChange"
+            <div v-if="dateExpanded" class="border-t border-border/30 p-3">
+              <DateFilterContent
+                ref="dateFilterContentRef"
+                :created-at-from="activeDateFrom"
+                :created-at-to="activeDateTo"
+                :active-preset-id="activeDatePresetId"
+                :buckets="dateFilterBuckets"
+                :loading="dateFilterBucketsLoading"
+                :error="dateFilterBucketsError"
+                embedded
+                @update:range="setDateFilterRange"
+                @retry="retryDateFilterBuckets"
               />
-              <div class="flex justify-end gap-1.5 pt-1">
-                <Button
-                  v-if="hasActiveDateFilter"
-                  variant="ghost"
-                  size="sm"
-                  class="h-7.5 px-2 text-xs text-muted-foreground hover:text-sidebar-foreground"
-                  @click="clearDateFilter"
-                >
-                  {{ t('gallery.toolbar.dateFilter.clear') }}
-                </Button>
-                <Button size="sm" class="h-7.5 px-3 text-xs" @click="applyDateFilter">
-                  {{ t('gallery.toolbar.dateFilter.apply') }}
-                </Button>
-              </div>
             </div>
           </div>
         </div>
+
+        <!-- 尺寸筛选（方向快捷栏 + 可折叠细节） -->
+        <DimensionFilterContent
+          ref="dimensionFilterContentRef"
+          :options="dimensionOptions"
+          :loading="dimensionOptionsLoading"
+          :error="dimensionOptionsError"
+          :aspect-ratios="filter.aspectRatios"
+          :resolution-tiers="filter.resolutionTiers"
+          collapsible-details
+          @retry="retryDimensionOptions"
+          @clear="clearDimensionFilters"
+          @update:aspect-ratios="setAspectRatios"
+          @update:resolution-tiers="setResolutionTiers"
+        />
 
         <!-- 颜色筛选（统一标题 + 触发卡片） -->
         <div class="space-y-2">

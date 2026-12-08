@@ -675,7 +675,10 @@ watch(
       return
     }
     console.log('🔄 筛选条件变化，重新加载数据')
-    await galleryData.refreshCurrentQuery()
+    await galleryData.refreshCurrentQuery({
+      refreshScopeMeta: false,
+      preserveVisibleRange: false,
+    })
   },
   { deep: true }
 )

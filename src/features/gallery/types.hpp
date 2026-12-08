@@ -360,7 +360,8 @@ struct TimelineBucketsParams {
   std::optional<std::int64_t> created_at_from;
   std::optional<std::int64_t> created_at_to;
   std::optional<std::string> type;
-  std::optional<std::string> shape;  // "landscape" | "portrait" | "square"
+  std::optional<std::vector<std::string>> aspect_ratios;
+  std::optional<std::vector<std::string>> resolution_tiers;
   std::optional<std::string> search;
   std::optional<std::vector<int>> ratings;  // 0 表示未评分，其它为 1~5 星
   std::optional<std::string> review_flag;
@@ -385,7 +386,8 @@ struct GetAssetsByMonthParams {
   std::optional<std::int64_t> created_at_from;
   std::optional<std::int64_t> created_at_to;
   std::optional<std::string> type;
-  std::optional<std::string> shape;  // "landscape" | "portrait" | "square"
+  std::optional<std::vector<std::string>> aspect_ratios;
+  std::optional<std::vector<std::string>> resolution_tiers;
   std::optional<std::string> search;
   std::optional<std::vector<int>> ratings;  // 0 表示未评分，其它为 1~5 星
   std::optional<std::string> review_flag;
@@ -404,6 +406,18 @@ struct GetAssetsByMonthResponse {
 
 // ============= 统一查询相关类型 =============
 
+struct DimensionFilterScope {
+  std::optional<std::int64_t> folder_id;
+  std::optional<bool> include_subfolders = false;
+  std::optional<std::vector<std::int64_t>> tag_ids;
+  std::optional<std::string> tag_match_mode = "any";
+};
+
+struct DimensionFilterOptions {
+  std::vector<std::string> aspect_ratios;
+  std::vector<std::string> resolution_tiers;
+};
+
 struct QueryAssetsFilters {
   std::optional<std::int64_t> folder_id;
   std::optional<bool> include_subfolders = false;
@@ -411,8 +425,9 @@ struct QueryAssetsFilters {
   std::optional<std::string> year;   // "2024" 格式
   std::optional<std::int64_t> created_at_from;
   std::optional<std::int64_t> created_at_to;
-  std::optional<std::string> type;          // "photo" | "video" | "live_photo"
-  std::optional<std::string> shape;         // "landscape" | "portrait" | "square"
+  std::optional<std::string> type;  // "photo" | "video" | "live_photo"
+  std::optional<std::vector<std::string>> aspect_ratios;
+  std::optional<std::vector<std::string>> resolution_tiers;
   std::optional<std::string> search;        // 搜索关键词
   std::optional<std::vector<int>> ratings;  // 0 表示未评分，其它为 1~5 星
   std::optional<std::string> review_flag;   // "none" | "picked" | "rejected"

@@ -70,6 +70,17 @@ auto handle_get_assets_by_month(core::AppState& app_state,
 
 // ============= 统一查询 RPC 处理函数 =============
 
+auto handle_get_dimension_filter_options(core::AppState& app_state,
+                                         const features::gallery::DimensionFilterScope& params)
+    -> RpcAwaitable<features::gallery::DimensionFilterOptions> {
+  auto result = features::gallery::asset::service::get_dimension_filter_options(app_state, params);
+  if (!result) {
+    co_return std::unexpected(RpcError{.code = static_cast<int>(ErrorCode::ServerError),
+                                       .message = "Service error: " + result.error()});
+  }
+  co_return result.value();
+}
+
 auto handle_query_assets(core::AppState& app_state,
                          const features::gallery::QueryAssetsParams& params)
     -> RpcAwaitable<features::gallery::ListResponse> {
@@ -416,6 +427,12 @@ auto register_all(core::AppState& app_state) -> void {
       "Get all assets for a specific month in timeline view", AccessLevel::lan);
 
   // 统一资产查询接口
+  register_method<features::gallery::DimensionFilterScope,
+                  features::gallery::DimensionFilterOptions>(
+      app_state, app_state.rpc->registry, "gallery.getDimensionFilterOptions",
+      handle_get_dimension_filter_options,
+      "Get available dimension filters in the current folder and tag scope", AccessLevel::lan);
+
   register_method<features::gallery::QueryAssetsParams, features::gallery::ListResponse>(
       app_state, app_state.rpc->registry, "gallery.queryAssets", handle_query_assets,
       "Unified asset query interface with flexible filters (folder, month, year, type, search) "

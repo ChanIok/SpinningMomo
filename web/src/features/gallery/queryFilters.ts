@@ -1,17 +1,37 @@
 import type { AssetFilter, QueryAssetsFilters } from './types'
+import type { DimensionFilterScope } from './api/dto'
 
-export function hasActiveAssetFilter(filter: AssetFilter): boolean {
+export function toDimensionFilterScope(
+  filter: AssetFilter,
+  includeSubfolders: boolean
+): DimensionFilterScope {
+  return {
+    folderId: filter.folderId ? Number(filter.folderId) : undefined,
+    includeSubfolders,
+    tagIds: [...(filter.tagIds ?? [])].sort((a, b) => a - b),
+    tagMatchMode: filter.tagMatchMode ?? 'any',
+  }
+}
+
+export function hasAttributeAssetFilter(filter: AssetFilter): boolean {
   return (
-    Boolean(filter.folderId?.trim()) ||
     Boolean(filter.searchQuery?.trim()) ||
     filter.createdAtFrom !== undefined ||
     filter.createdAtTo !== undefined ||
     filter.type !== undefined ||
-    filter.shape !== undefined ||
+    (filter.aspectRatios?.length ?? 0) > 0 ||
+    (filter.resolutionTiers?.length ?? 0) > 0 ||
     (filter.ratings?.length ?? 0) > 0 ||
     filter.reviewFlag !== undefined ||
-    (filter.tagIds?.length ?? 0) > 0 ||
     Boolean(filter.colorHex)
+  )
+}
+
+export function hasActiveAssetFilter(filter: AssetFilter): boolean {
+  return (
+    Boolean(filter.folderId?.trim()) ||
+    (filter.tagIds?.length ?? 0) > 0 ||
+    hasAttributeAssetFilter(filter)
   )
 }
 
@@ -25,7 +45,8 @@ export function toQueryAssetsFilters(
     createdAtFrom: filter.createdAtFrom,
     createdAtTo: filter.createdAtTo,
     type: filter.type,
-    shape: filter.shape,
+    aspectRatios: filter.aspectRatios,
+    resolutionTiers: filter.resolutionTiers,
     search: filter.searchQuery,
     ratings: filter.ratings,
     reviewFlag: filter.reviewFlag,
