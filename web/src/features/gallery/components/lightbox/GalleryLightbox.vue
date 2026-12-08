@@ -4,6 +4,7 @@ import { useEventListener, useThrottleFn } from '@vueuse/core'
 import { useGalleryAssetActions, useGalleryLightbox, useGallerySelection } from '../../composables'
 import type { LightboxVerticalGestureAction } from '../../composables/useLightboxSwipeNavigation'
 import { provideLightboxPhotoSession } from '../../composables/useLightboxPhotoSession'
+import { endCompareAssetDrag, hasCompareAssetDrag } from '../../composables/useGalleryDragPayload'
 import {
   isEditableTarget,
   isSelectAllShortcut,
@@ -18,12 +19,14 @@ import {
   computeLightboxHeroRect,
   consumeHero,
   endHeroAnimation,
+  heroAnimating,
   LIGHTBOX_VIEWPORT_PADDING,
   rectToFixedStyle,
 } from '../../composables/useHeroTransition'
 import { galleryApi } from '../../api'
 import GalleryAssetContextMenuContent from '../menus/GalleryAssetContextMenuContent.vue'
 import GalleryDetails from '../shell/GalleryDetails.vue'
+import LightboxCompareView from './LightboxCompareView.vue'
 import LightboxFilmstrip from './LightboxFilmstrip.vue'
 import LightboxNavigationButtons from './LightboxNavigationButtons.vue'
 import LightboxPager from './LightboxPager.vue'
@@ -40,6 +43,7 @@ import {
   normalizeGalleryInputType,
 } from '../../input'
 import type { GalleryInputType } from '../../input'
+import type { LightboxCompareSide } from '../../types'
 
 /** 与反向 hero、surface 淡出时长（约 220ms）对齐，并留出双 rAF 余量 */
 const CLOSE_AFTER_REVERSE_HERO_MS = 260
@@ -83,16 +87,37 @@ const firstFrameReady = ref(false)
 const store = useGalleryStore()
 const animationsEnabled = useAnimationsEnabled()
 const keyboardContext = useGalleryKeyboardContext()
-provideLightboxPhotoSession()
+const photoSession = provideLightboxPhotoSession()
 const lightbox = useGalleryLightbox()
 const gallerySelection = useGallerySelection()
 const overlayHistory = useGalleryOverlayHistory()
 const assetActions = useGalleryAssetActions()
 const lightboxPagerRef = ref<LightboxPagerExposed | null>(null)
+const lightboxCompareRef = ref<LightboxPagerExposed | null>(null)
+const webglCanvasRef = ref<HTMLCanvasElement | null>(null)
+const pagerRestoreHidden = ref(false)
 const lightboxRootRef = ref<HTMLElement | null>(null)
 const mediaViewportRef = ref<HTMLElement | null>(null)
 // 纵向拖拽只直接更新媒体表面，避免每个 pointermove 触发整个 GalleryLightbox 重渲染。
 const mediaGestureSurfaceRef = ref<HTMLElement | null>(null)
+const isCompareMode = computed(() => lightbox.isCompareMode.value)
+const activeViewportRef = computed(() =>
+  isCompareMode.value ? lightboxCompareRef.value : lightboxPagerRef.value
+)
+const webglCanvasVisible = computed(
+  () =>
+    !heroAnimating.value &&
+    !(pagerRestoreHidden.value && !isCompareMode.value) &&
+    photoSession.webglAvailable.value
+)
+
+watch(
+  webglCanvasRef,
+  (canvas) => {
+    photoSession.surface.attachCanvas(canvas)
+  },
+  { flush: 'post' }
+)
 // 详情抽屉是否打开由历史快照决定，浏览器返回和界面按钮都能驱动同一个状态。
 const mobileDetailsOpen = computed(
   () => overlayHistory.snapshot.value.overlay === 'lightbox-details'
@@ -118,14 +143,27 @@ watch(isToolbarCompressed, (compressed) => {
   if (!compressed) {
     // 详情抽屉只属于紧凑工具栏，窗口变宽时同步消费其历史层。
     closeMobileDetails()
+  } else if (isCompareMode.value) {
+    // 双图对比仅面向桌面宽屏；窗口缩窄时平滑回到单图暗房。
+    void lightbox.exitCompareMode()
   }
 })
+
+// 删除、筛选或排序变化导致列表变动时，校准双图对比槽位索引或自动补位；普通翻页加载与评分 patch 不触发补位。
+watch(
+  () => [store.queryVersion, store.totalCount],
+  () => {
+    if (store.lightbox.isOpen && isCompareMode.value && !store.lightbox.isClosing) {
+      void lightbox.reconcileCompareState()
+    }
+  }
+)
 
 // 切图时重置交互；图片准备和预加载由会话服务统一协调。
 watch(
   () => store.selection.activeIndex,
   (newIndex, oldIndex) => {
-    if (!store.lightbox.isOpen || newIndex === undefined) {
+    if (!store.lightbox.isOpen || newIndex === undefined || isCompareMode.value) {
       return
     }
 
@@ -159,7 +197,11 @@ const canUseVerticalGesture = computed(
 )
 // 底片栏属于窗口级布局；它必须跟随整个应用窗口，而不是暗房中间内容区。
 const showFilmstrip = computed(() => !store.isCompactWindow && store.lightbox.showFilmstrip)
-const fitMode = computed(() => store.lightbox.fitMode)
+const fitMode = computed(() =>
+  isCompareMode.value
+    ? store.lightbox.compare[store.lightbox.compare.activeSide].fitMode
+    : store.lightbox.fitMode
+)
 const currentAsset = computed(() => {
   const currentIndex = store.selection.activeIndex
   if (currentIndex === undefined) {
@@ -170,13 +212,13 @@ const currentAsset = computed(() => {
 })
 const canGoToPrevious = computed(() => (store.selection.activeIndex ?? 0) > 0)
 const canGoToNext = computed(() => (store.selection.activeIndex ?? 0) < store.totalCount - 1)
-// 缩放、适屏、1:1 都是静态图查看语义；视频在灯箱里保持原生播放器行为。
-const isZoomableAsset = computed(() => currentAsset.value?.type !== 'video')
+// 缩放、适屏、1:1 都是静态图查看语义；视频在灯箱里保持原生播放器行为；对比模式仅承载静态图。
+const isZoomableAsset = computed(() => isCompareMode.value || currentAsset.value?.type !== 'video')
 const lightboxRootClass = computed(() => {
   const immersive = isImmersive.value
   const closing = store.lightbox.isClosing
   let cls = immersive
-    ? 'lightbox-immersive-surface dark fixed inset-0 z-[100] flex overflow-hidden shadow-2xl'
+    ? 'lightbox-immersive-surface dark fixed inset-0 z-40 flex overflow-hidden shadow-2xl'
     : 'absolute inset-0 z-10 flex h-full w-full overflow-hidden'
   if (!store.isCompactWindow) {
     cls += ' px-[1px]'
@@ -230,6 +272,26 @@ function handleLightboxPointerDown(event: PointerEvent) {
   activeInputType.value = normalizeGalleryInputType(event.pointerType)
 }
 
+// 底片栏拖拽期间让整个暗房区域保持“可移动”手势，避免起手离开缩略图时系统闪出禁用图标。
+function handleLightboxDragOver(event: DragEvent) {
+  if (!isCompareMode.value || !hasCompareAssetDrag(event)) {
+    return
+  }
+  event.preventDefault()
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect = 'move'
+  }
+}
+
+// 落在左右画布之外（如底片栏或工具栏）时只拦截默认行为并收尾拖拽态。
+function handleLightboxDrop(event: DragEvent) {
+  if (!isCompareMode.value || !hasCompareAssetDrag(event)) {
+    return
+  }
+  event.preventDefault()
+  endCompareAssetDrag()
+}
+
 const throttledPrevious = useThrottleFn(() => {
   if (store.lightbox.isOpen) {
     lightbox.goToPrevious()
@@ -244,13 +306,13 @@ const throttledNext = useThrottleFn(() => {
 
 const throttledZoomIn = useThrottleFn(() => {
   if (store.lightbox.isOpen) {
-    void lightboxPagerRef.value?.zoomIn()
+    void activeViewportRef.value?.zoomIn()
   }
 }, 60)
 
 const throttledZoomOut = useThrottleFn(() => {
   if (store.lightbox.isOpen) {
-    void lightboxPagerRef.value?.zoomOut()
+    void activeViewportRef.value?.zoomOut()
   }
 }, 60)
 
@@ -304,9 +366,9 @@ function animateClose() {
   store.setLightboxClosing(true)
 
   let didReverseHero = false
-  // gallery 在打开时用 opacity 隐藏但仍可布局，可直接同步读取 cardRect
+  // 对比模式直接走平滑淡出退场；单图模式由 gallery 同步读取 cardRect 启动反向 Hero。
   const activeIndex = store.selection.activeIndex
-  if (activeIndex !== undefined) {
+  if (!isCompareMode.value && activeIndex !== undefined) {
     const galleryContent = props.galleryContentRef
     if (galleryContent) {
       const cardRect = galleryContent.getCardRect(activeIndex)
@@ -532,28 +594,28 @@ function handleToolbarFit() {
   if (!isZoomableAsset.value) {
     return
   }
-  void lightboxPagerRef.value?.showFitMode()
+  void activeViewportRef.value?.showFitMode()
 }
 
 function handleToolbarActual() {
   if (!isZoomableAsset.value) {
     return
   }
-  void lightboxPagerRef.value?.showActualSize()
+  void activeViewportRef.value?.showActualSize()
 }
 
 function handleToolbarZoomIn() {
   if (!isZoomableAsset.value) {
     return
   }
-  void lightboxPagerRef.value?.zoomIn()
+  void activeViewportRef.value?.zoomIn()
 }
 
 function handleToolbarZoomOut() {
   if (!isZoomableAsset.value) {
     return
   }
-  void lightboxPagerRef.value?.zoomOut()
+  void activeViewportRef.value?.zoomOut()
 }
 
 function handleToolbarRotate(deltaDegrees: number) {
@@ -561,6 +623,21 @@ function handleToolbarRotate(deltaDegrees: number) {
     return
   }
   lightbox.rotateView(deltaDegrees)
+}
+
+function handleToolbarToggleCompare() {
+  if (!isCompareMode.value && !lightbox.canEnterCompareInLightbox.value) {
+    return
+  }
+  void lightbox.toggleCompareMode()
+}
+
+function handleToolbarToggleCompareSync() {
+  lightbox.toggleCompareSyncViewport()
+}
+
+function handleToolbarSwapCompare() {
+  void lightbox.swapComparePanes()
 }
 
 function handleToolbarToggleFilmstrip() {
@@ -753,14 +830,28 @@ function handleImageContextMenu(event: MouseEvent) {
 }
 
 function handleMediaContextMenu(event: MouseEvent) {
-  if (isGalleryTouchContextMenu(event, activeInputType.value)) {
-    // ContextMenuTrigger 仍保持挂载，但触摸长按不应打开桌面右键菜单。
+  if (!currentAsset.value || isGalleryTouchContextMenu(event, activeInputType.value)) {
+    // ContextMenuTrigger 仍保持挂载，但无资产或触摸长按不应打开桌面右键菜单。
     event.preventDefault()
     event.stopPropagation()
     return
   }
 
+  // 对比模式下由各槽位在 contextmenu 阶段先切换焦点并同步单选，避免外层用旧焦点覆盖。
+  if (isCompareMode.value) {
+    return
+  }
+
   handleImageContextMenu(event)
+}
+
+function handleComparePaneContextMenu(side: LightboxCompareSide, event: MouseEvent) {
+  if (isGalleryTouchContextMenu(event, activeInputType.value)) {
+    event.preventDefault()
+    event.stopPropagation()
+    return
+  }
+  void lightbox.setCompareActiveSide(side)
 }
 
 function handleMediaWheel(event: WheelEvent) {
@@ -768,10 +859,15 @@ function handleMediaWheel(event: WheelEvent) {
     return
   }
 
-  if (isZoomableAsset.value && (event.ctrlKey || fitMode.value === 'actual')) {
+  if (
+    isZoomableAsset.value &&
+    (event.ctrlKey || (!isCompareMode.value && fitMode.value === 'actual'))
+  ) {
     return
   }
 
+  // 对比模式下需要缩放的滚轮（Ctrl+滚轮或悬停在放大槽上）已被 pane stopPropagation 拦截；
+  // 落到这里说明当前处于适屏态，滚轮统一切换当前激活槽位的上一张/下一张。
   event.preventDefault()
 
   if (event.deltaY > 0) {
@@ -853,6 +949,27 @@ function handleKeydown(event: KeyboardEvent) {
       event.preventDefault()
       throttledNext()
       return
+    case 'ArrowUp':
+    case 'ArrowDown':
+      if (isCompareMode.value) {
+        event.preventDefault()
+        void lightbox.toggleCompareActiveSide()
+      }
+      return
+    case 'c':
+    case 'C':
+      if (!store.isCompactWindow) {
+        event.preventDefault()
+        handleToolbarToggleCompare()
+      }
+      return
+    case 's':
+    case 'S':
+      if (isCompareMode.value) {
+        event.preventDefault()
+        handleToolbarSwapCompare()
+      }
+      return
     case 'f':
     case 'F':
       event.preventDefault()
@@ -893,7 +1010,15 @@ function handleKeydown(event: KeyboardEvent) {
     case 'Z':
       event.preventDefault()
       if (isZoomableAsset.value) {
-        lightbox.toggleFitActual()
+        if (isCompareMode.value) {
+          if (fitMode.value === 'contain') {
+            void lightboxCompareRef.value?.showActualSize()
+          } else {
+            void lightboxCompareRef.value?.showFitMode()
+          }
+        } else {
+          lightbox.toggleFitActual()
+        }
       }
       return
     case 'x':
@@ -903,6 +1028,16 @@ function handleKeydown(event: KeyboardEvent) {
         void assetActions.clearSelectedAssetsRejected()
       } else {
         void assetActions.setSelectedAssetsRejected()
+      }
+      return
+    case 'Delete':
+      if (event.repeat) {
+        event.preventDefault()
+        return
+      }
+      if (store.selection.selectedIds.size > 0) {
+        event.preventDefault()
+        void assetActions.requestDeleteAssets()
       }
       return
     case '=':
@@ -1017,8 +1152,31 @@ async function handlePreviewReady(assetId: number, thumbnailReady: boolean) {
   }
 }
 
+async function handleComparePreviewReady(assetId: number) {
+  if (
+    assetId !== store.lightbox.compare.left.assetId &&
+    assetId !== store.lightbox.compare.right.assetId
+  ) {
+    return
+  }
+  await nextTick()
+  if (!lightboxRootRef.value || !store.lightbox.isOpen || store.lightbox.isClosing) {
+    return
+  }
+  if (!firstFrameReady.value) {
+    firstFrameReady.value = true
+    endHeroAnimation()
+    emit('preview-visible')
+  }
+}
+
+function handlePagerRestoreHiddenChange(hidden: boolean) {
+  pagerRestoreHidden.value = hidden
+}
+
 useEventListener(window, 'keydown', handleKeydown)
 onUnmounted(() => {
+  photoSession.surface.attachCanvas(null)
   clearPendingTouchTap()
   clearImmersiveChromeHideTimer()
   clearVerticalGestureResetTimer()
@@ -1045,6 +1203,8 @@ onUnmounted(() => {
       @click.self="requestClose"
       @pointerdown.capture="handleLightboxPointerDown"
       @pointermove="handleLightboxPointerMove"
+      @dragover="handleLightboxDragOver"
+      @drop="handleLightboxDrop"
     >
       <div
         class="relative h-full min-h-0 w-full"
@@ -1070,12 +1230,16 @@ onUnmounted(() => {
             <LightboxToolbar
               :compressed="isToolbarCompressed"
               :details-open="mobileDetailsOpen"
+              :can-compare="lightbox.canEnterCompareInLightbox.value"
               @back="requestClose"
               @fit="handleToolbarFit"
               @actual="handleToolbarActual"
               @zoom-in="handleToolbarZoomIn"
               @zoom-out="handleToolbarZoomOut"
               @rotate="handleToolbarRotate"
+              @toggle-compare="handleToolbarToggleCompare"
+              @toggle-compare-sync="handleToolbarToggleCompareSync"
+              @swap-compare="handleToolbarSwapCompare"
               @toggle-filmstrip="handleToolbarToggleFilmstrip"
               @toggle-details="handleToolbarToggleDetails"
               @toggle-immersive="handleToolbarToggleImmersive"
@@ -1112,8 +1276,8 @@ onUnmounted(() => {
             @transitionend="onReverseHeroTransitionEnd"
           />
 
-          <ContextMenu v-if="currentAsset">
-            <ContextMenuTrigger as-child :disabled="isTouchInput">
+          <ContextMenu>
+            <ContextMenuTrigger as-child :disabled="isTouchInput || !currentAsset">
               <div
                 ref="mediaGestureSurfaceRef"
                 class="absolute inset-0 z-0 overflow-hidden"
@@ -1121,18 +1285,34 @@ onUnmounted(() => {
                 @contextmenu.capture="handleMediaContextMenu"
                 @wheel="handleMediaWheel"
               >
+                <LightboxCompareView
+                  v-if="isCompareMode"
+                  ref="lightboxCompareRef"
+                  :immersive="isImmersive"
+                  @preview-ready="handleComparePreviewReady"
+                  @pane-context-menu="handleComparePaneContextMenu"
+                />
                 <!-- Pager 负责媒体轨道，按钮保持在轨道外，避免随页面一起移动。 -->
                 <LightboxPager
+                  v-else
                   ref="lightboxPagerRef"
                   :vertical-gesture-enabled="canUseVerticalGesture"
                   :touch-chrome-enabled="canToggleChromeByTap"
                   @preview-ready="handlePreviewReady"
+                  @restore-hidden-change="handlePagerRestoreHiddenChange"
                   @touch-tap="handleTouchTap"
                   @vertical-gesture-move="handleVerticalGestureMove"
                   @vertical-gesture-cancel="handleVerticalGestureCancel"
                   @vertical-gesture-commit="handleVerticalGestureCommit"
                 />
+                <!-- 共享 WebGL2 画布：单图与双图对比复用同一上下文，模式切换零闪烁、零纹理重建。 -->
+                <canvas
+                  ref="webglCanvasRef"
+                  class="pointer-events-none absolute inset-0 z-[15] h-full w-full"
+                  :style="{ visibility: webglCanvasVisible ? 'visible' : 'hidden' }"
+                />
                 <LightboxNavigationButtons
+                  v-if="!isCompareMode"
                   :can-previous="canGoToPrevious"
                   :can-next="canGoToNext"
                   :immersive="isImmersive"
@@ -1141,36 +1321,10 @@ onUnmounted(() => {
                 />
               </div>
             </ContextMenuTrigger>
-            <ContextMenuContent>
+            <ContextMenuContent v-if="currentAsset">
               <GalleryAssetContextMenuContent />
             </ContextMenuContent>
           </ContextMenu>
-          <div
-            v-else
-            ref="mediaGestureSurfaceRef"
-            class="absolute inset-0 z-0 overflow-hidden"
-            :class="mediaSurfaceClass"
-            @contextmenu.prevent.stop
-            @wheel="handleMediaWheel"
-          >
-            <LightboxPager
-              ref="lightboxPagerRef"
-              :vertical-gesture-enabled="canUseVerticalGesture"
-              :touch-chrome-enabled="canToggleChromeByTap"
-              @preview-ready="handlePreviewReady"
-              @touch-tap="handleTouchTap"
-              @vertical-gesture-move="handleVerticalGestureMove"
-              @vertical-gesture-cancel="handleVerticalGestureCancel"
-              @vertical-gesture-commit="handleVerticalGestureCommit"
-            />
-            <LightboxNavigationButtons
-              :can-previous="canGoToPrevious"
-              :can-next="canGoToNext"
-              :immersive="isImmersive"
-              @previous="throttledPrevious"
-              @next="throttledNext"
-            />
-          </div>
         </div>
 
         <!-- 普通桌面模式让底部 chrome 占据空间；紧凑/沉浸模式仍将其覆盖在媒体上。 -->
@@ -1221,7 +1375,6 @@ onUnmounted(() => {
           :open="firstFrameReady && isToolbarCompressed && mobileDetailsOpen && !isClosing"
           side="bottom"
           :aria-label="t('gallery.details.title')"
-          :z-index="110"
           :close-on-escape="false"
           class="h-[82vh] max-h-[720px] rounded-t-2xl border-t border-border bg-background text-sidebar-foreground supports-[height:100dvh]:h-[82dvh]"
           @close="closeMobileDetails"

@@ -50,15 +50,14 @@ const store = useGalleryStore()
 const photoSession = useLightboxPhotoSession()
 const lightbox = useGalleryLightbox()
 const pagerRef = ref<HTMLElement | null>(null)
-const webglCanvasRef = ref<HTMLCanvasElement | null>(null)
 const imageRef = ref<LightboxImageExposed | null>(null)
 const videoRef = ref<LightboxVideoExposed | null>(null)
 const imagePannable = ref(false)
-const imageRestoreHidden = ref(false)
 const { width, height } = useElementSize(pagerRef)
 
 const emit = defineEmits<{
   'preview-ready': [assetId: number, thumbnailReady: boolean]
+  'restore-hidden-change': [hidden: boolean]
   'touch-tap': [isDoubleTap: boolean]
   'vertical-gesture-move': [offsetY: number]
   'vertical-gesture-cancel': [offsetY: number]
@@ -248,7 +247,7 @@ function handleImagePannableChange(pannable: boolean) {
 }
 
 function handleRestoreHiddenChange(hidden: boolean) {
-  imageRestoreHidden.value = hidden
+  emit('restore-hidden-change', hidden)
 }
 
 // 只吞掉手势本身产生的合成 click；settling 会一直持续到新图媒体就绪，不能再拿它封锁整段交互。
@@ -279,15 +278,10 @@ function isSwipePagePaintedInWebgl(asset: Asset): boolean {
   return Boolean(sel && sel.asset.id === asset.id && painted.has(`current:${sel.visitEpoch}`))
 }
 
-// 共享画布可见性只取决于全局 WebGL 可用态，当前单图降级时仅跳过当前槽，不遮挡已预热的邻页。
-const webglCanvasVisible = computed(
-  () => !heroAnimating.value && !imageRestoreHidden.value && photoSession.webglAvailable.value
-)
-
 // 收集本帧需要绘制的所有 WebGL 照片槽位：不拦截 heroAnimating，允许 Hero 飞入期间在隐藏画布中提前画好接手帧。
 function collectWebglSlots(): WebglRenderSlot[] {
   if (!photoSession.webglAvailable.value) return []
-  const canvas = webglCanvasRef.value
+  const canvas = photoSession.surface.getCanvas()
   if (!canvas) return []
   const canvasRect = canvas.getBoundingClientRect()
   if (canvasRect.width <= 0 || canvasRect.height <= 0) return []
@@ -385,12 +379,12 @@ watch(
 
 onMounted(() => {
   photoSession.surface.setSlotProvider(collectWebglSlots)
-  photoSession.surface.attachCanvas(webglCanvasRef.value)
+  photoSession.requestRender()
 })
 
 onUnmounted(() => {
   photoSession.surface.setSlotProvider(null)
-  photoSession.surface.attachCanvas(null)
+  emit('restore-hidden-change', false)
 })
 
 // 对外保持原有灯箱工具栏的缩放接口，实际调用转发给图片渲染器。
@@ -459,12 +453,5 @@ defineExpose({
         @ready="handleVideoReady"
       />
     </div>
-
-    <!-- 全视口静止 WebGL2 画布：统一渲染桌面当前照片与移动端滑页中的相邻照片。 -->
-    <canvas
-      ref="webglCanvasRef"
-      class="pointer-events-none absolute inset-0 z-[15] h-full w-full"
-      :style="{ visibility: webglCanvasVisible ? 'visible' : 'hidden' }"
-    />
   </div>
 </template>

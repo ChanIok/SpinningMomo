@@ -35,6 +35,10 @@ export interface GallerySettings {
     foldersCollapsed: boolean
     tagsCollapsed: boolean
   }
+  lightbox: {
+    showFilmstrip: boolean
+    compareSyncViewport: boolean
+  }
 }
 
 export const GALLERY_SETTINGS_STORAGE_KEY = 'spinningmomo.gallery.settings'
@@ -72,6 +76,10 @@ export function createDefaultGallerySettings(): GallerySettings {
       sidebarFolderSplitSize: 0.5,
       foldersCollapsed: false,
       tagsCollapsed: false,
+    },
+    lightbox: {
+      showFilmstrip: true,
+      compareSyncViewport: true,
     },
   }
 }

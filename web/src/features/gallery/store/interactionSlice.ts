@@ -4,13 +4,19 @@ import type {
   AssetLayoutMetaItem,
   SelectionState,
   LightboxState,
+  LightboxCompareSide,
+  LightboxComparePaneState,
+  LightboxCompareState,
   DetailsPanelFocus,
   BatchSelectionSummary,
 } from '../types'
 import { isGalleryTouchInput, type GalleryInputType } from '../input'
 import { LIGHTBOX_MAX_ZOOM, LIGHTBOX_MIN_ZOOM } from '../constants'
+import { createDefaultGallerySettings, type GallerySettings } from './persistence'
 
 interface InteractionSliceArgs {
+  // 由 Store 传入 gallerySettings 根对象，仅用于持久化暗房偏好。
+  settings: Ref<GallerySettings>
   // interaction 依赖 query 结果集做局部 patch 与 lightbox 边界裁剪。
   totalCount: Ref<number>
   paginatedAssets: Ref<Map<number, Asset[]>>
@@ -29,6 +35,7 @@ interface InteractionSliceArgs {
  */
 export function createInteractionSlice(args: InteractionSliceArgs) {
   const {
+    settings,
     totalCount,
     paginatedAssets,
     layoutMetaItems,
@@ -51,17 +58,55 @@ export function createInteractionSlice(args: InteractionSliceArgs) {
     activeAssetId: undefined,
   })
 
+  function createDefaultComparePaneState(): LightboxComparePaneState {
+    return {
+      assetId: undefined,
+      index: undefined,
+      zoom: 1.0,
+      fitMode: 'contain',
+      rotationDegrees: 0,
+    }
+  }
+
+  // 以下两项是跨会话保留的暗房用户偏好，挂载进 reactive 后由 Vue 自动解包，保持 gallerySettings 为单一真相源。
+  const showFilmstripSetting = computed({
+    get: () => settings.value.lightbox.showFilmstrip,
+    set: (show: boolean) => {
+      settings.value.lightbox.showFilmstrip = show
+    },
+  })
+
+  const compareSyncViewportSetting = computed({
+    get: () => settings.value.lightbox.compareSyncViewport,
+    set: (sync: boolean) => {
+      settings.value.lightbox.compareSyncViewport = sync
+    },
+  })
+
+  function createLightboxCompareState(
+    overrides: Partial<Omit<LightboxCompareState, 'syncViewport'>> = {}
+  ): LightboxCompareState {
+    return {
+      activeSide: overrides.activeSide ?? 'right',
+      syncViewport: compareSyncViewportSetting as unknown as boolean,
+      left: overrides.left ?? createDefaultComparePaneState(),
+      right: overrides.right ?? createDefaultComparePaneState(),
+    }
+  }
+
   // lightbox 只保存“展示控制态”，真实资产数据仍来自 query 缓存。
   const lightbox = reactive<LightboxState>({
     isOpen: false,
     isClosing: false,
     inputType: 'mouse',
+    mode: 'single',
     isImmersive: false,
     chromeVisible: true,
-    showFilmstrip: true,
+    showFilmstrip: showFilmstripSetting as unknown as boolean,
     zoom: 1.0,
     fitMode: 'contain',
     rotationDegrees: 0,
+    compare: createLightboxCompareState(),
   })
 
   // 最近一次输入用于图库级触摸交互提示；灯箱的 inputType 只记录打开入口，不作为全局模式。
@@ -321,6 +366,21 @@ export function createInteractionSlice(args: InteractionSliceArgs) {
     selection.activeIndex = undefined
   }
 
+  function resetComparePaneState(pane: LightboxComparePaneState) {
+    pane.assetId = undefined
+    pane.index = undefined
+    pane.zoom = 1.0
+    pane.fitMode = 'contain'
+    pane.rotationDegrees = 0
+  }
+
+  function resetLightboxCompareState() {
+    lightbox.mode = 'single'
+    lightbox.compare.activeSide = 'right'
+    resetComparePaneState(lightbox.compare.left)
+    resetComparePaneState(lightbox.compare.right)
+  }
+
   function resetLightboxView() {
     // 只重置展示控制态，不改变 open/close 状态。
     lightbox.zoom = 1.0
@@ -330,6 +390,7 @@ export function createInteractionSlice(args: InteractionSliceArgs) {
 
   function openLightbox(inputType: GalleryInputType = 'mouse') {
     resetLightboxView()
+    resetLightboxCompareState()
     lightbox.inputType = inputType
     lightbox.isClosing = false
     lightbox.chromeVisible = true
@@ -347,6 +408,88 @@ export function createInteractionSlice(args: InteractionSliceArgs) {
     lightbox.chromeVisible = true
     lightbox.inputType = 'mouse'
     resetLightboxView()
+    resetLightboxCompareState()
+  }
+
+  function enterLightboxCompare(options: {
+    leftAssetId: number
+    leftIndex: number
+    rightAssetId: number
+    rightIndex: number
+    activeSide?: LightboxCompareSide
+  }) {
+    lightbox.mode = 'compare'
+    lightbox.compare.activeSide = options.activeSide ?? 'right'
+    lightbox.compare.left.assetId = options.leftAssetId
+    lightbox.compare.left.index = options.leftIndex
+    lightbox.compare.left.zoom = 1.0
+    lightbox.compare.left.fitMode = 'contain'
+    lightbox.compare.left.rotationDegrees = 0
+    lightbox.compare.right.assetId = options.rightAssetId
+    lightbox.compare.right.index = options.rightIndex
+    lightbox.compare.right.zoom = 1.0
+    lightbox.compare.right.fitMode = 'contain'
+    lightbox.compare.right.rotationDegrees = 0
+  }
+
+  function exitLightboxCompare() {
+    resetLightboxCompareState()
+    resetLightboxView()
+  }
+
+  function setLightboxCompareActiveSide(side: LightboxCompareSide) {
+    lightbox.compare.activeSide = side
+  }
+
+  function setLightboxComparePaneAsset(
+    side: LightboxCompareSide,
+    assetId: number,
+    index: number,
+    options: { resetView?: boolean } = {}
+  ) {
+    const pane = lightbox.compare[side]
+    pane.assetId = assetId
+    pane.index = index
+    if (options.resetView !== false) {
+      pane.zoom = 1.0
+      pane.fitMode = 'contain'
+      pane.rotationDegrees = 0
+    } else {
+      pane.rotationDegrees = 0
+    }
+  }
+
+  function setLightboxComparePaneIndex(side: LightboxCompareSide, index?: number) {
+    lightbox.compare[side].index = index
+  }
+
+  function swapLightboxComparePanes() {
+    // 一次性替换 compare 引用，避免两次 Object.assign 中间产生 B/B 瞬态触发会话误释放 L2 纹理。
+    lightbox.compare = createLightboxCompareState({
+      activeSide: lightbox.compare.activeSide,
+      left: { ...lightbox.compare.right },
+      right: { ...lightbox.compare.left },
+    })
+  }
+
+  function setLightboxCompareSyncViewport(sync: boolean) {
+    lightbox.compare.syncViewport = sync
+  }
+
+  function setLightboxComparePaneFitMode(
+    side: LightboxCompareSide,
+    mode: LightboxComparePaneState['fitMode']
+  ) {
+    lightbox.compare[side].fitMode = mode
+  }
+
+  function setLightboxComparePaneZoom(side: LightboxCompareSide, zoom: number) {
+    lightbox.compare[side].zoom = Math.max(LIGHTBOX_MIN_ZOOM, Math.min(LIGHTBOX_MAX_ZOOM, zoom))
+  }
+
+  function rotateLightboxComparePane(side: LightboxCompareSide, deltaDegrees: number) {
+    const pane = lightbox.compare[side]
+    pane.rotationDegrees = normalizeLightboxRotation(pane.rotationDegrees + deltaDegrees)
   }
 
   function goToLightboxIndex(index: number) {
@@ -415,6 +558,8 @@ export function createInteractionSlice(args: InteractionSliceArgs) {
   }
 
   function resetInteractionState() {
+    const defaults = createDefaultGallerySettings()
+
     // 只重置交互域。query/navigation 的 reset 由主入口统一调度。
     selection.mode = 'browse'
     selection.selectedIds.clear()
@@ -429,8 +574,9 @@ export function createInteractionSlice(args: InteractionSliceArgs) {
     lightbox.isImmersive = false
     lightbox.chromeVisible = true
     lightbox.inputType = 'mouse'
-    lightbox.showFilmstrip = true
+    settings.value.lightbox = { ...defaults.lightbox }
     resetLightboxView()
+    resetLightboxCompareState()
 
     resetBatchSummary()
     clearDetailsFocus()
@@ -469,9 +615,20 @@ export function createInteractionSlice(args: InteractionSliceArgs) {
     setActiveAssetId,
     clearActiveAsset,
     resetLightboxView,
+    resetLightboxCompareState,
     openLightbox,
     setLightboxClosing,
     closeLightbox,
+    enterLightboxCompare,
+    exitLightboxCompare,
+    setLightboxCompareActiveSide,
+    setLightboxComparePaneAsset,
+    setLightboxComparePaneIndex,
+    swapLightboxComparePanes,
+    setLightboxCompareSyncViewport,
+    setLightboxComparePaneFitMode,
+    setLightboxComparePaneZoom,
+    rotateLightboxComparePane,
     goToLightboxIndex,
     goToPreviousLightbox,
     goToNextLightbox,

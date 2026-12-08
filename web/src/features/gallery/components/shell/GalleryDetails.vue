@@ -881,11 +881,7 @@ async function handleCopyColorHex(color: AssetMainColor) {
                         {{ t('gallery.details.tags.add') }}
                       </Button>
                     </PopoverTrigger>
-                    <PopoverContent
-                      align="end"
-                      :class="store.isCompactWindow ? 'z-[120]' : undefined"
-                      class="p-0"
-                    >
+                    <PopoverContent align="end" class="p-0">
                       <TagSelectorPopover
                         :tags="store.tags"
                         :selected-tag-ids="assetTags.map((t) => t.id)"
@@ -1041,11 +1037,7 @@ async function handleCopyColorHex(color: AssetMainColor) {
                   {{ t('gallery.details.tags.add') }}
                 </Button>
               </PopoverTrigger>
-              <PopoverContent
-                align="end"
-                :class="store.isCompactWindow ? 'z-[120]' : undefined"
-                class="p-0"
-              >
+              <PopoverContent align="end" class="p-0">
                 <TagSelectorPopover
                   :tags="store.tags"
                   :selected-tag-ids="batchSelectedTagIds"

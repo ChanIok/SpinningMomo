@@ -13,7 +13,7 @@ import { galleryApi } from '../api'
 import { LIGHTBOX_TILE_PREFETCH_CREDITS } from '../constants'
 import { isGalleryTouchInput } from '../input'
 import { useGalleryStore } from '../store'
-import type { Asset } from '../types'
+import type { Asset, LightboxCompareSide } from '../types'
 import {
   computeDirectionAwareOffsets,
   computeEffectiveTileMaxEdge,
@@ -86,12 +86,18 @@ interface InFlightFitJob {
 }
 
 interface InFlightL2Job {
-  visitEpoch: number
+  visitEpoch: number | null
   url: string
   tiles: GpuTileTexture[]
   contextGeneration: number
   cancelled: boolean
   handle: DecodeHandle<boolean>
+}
+
+interface CompareZoomState {
+  url: string
+  isZoomed: boolean
+  displayScale: number
 }
 
 interface DesiredNeighborTarget {
@@ -115,8 +121,15 @@ export interface LightboxPhotoSession {
   readonly surface: LightboxWebglSurface
   getRenderEntryForAsset: (asset: Asset | null | undefined) => GpuImageEntry | null
   hasReadyEntryForAsset: (asset: Asset | null | undefined) => boolean
+  hasAssetDecodeFailed: (asset: Asset | null | undefined) => boolean
   setViewportMetrics: (width: number, height: number, dpr: number) => void
   setZoomState: (visitEpoch: number, isZoomed: boolean, displayScale: number) => void
+  setCompareZoomState: (
+    side: LightboxCompareSide,
+    asset: Asset | null,
+    isZoomed: boolean,
+    displayScale: number
+  ) => void
   notifyThumbnailReady: (visitEpoch: number) => void
   notifyThumbnailError: (visitEpoch: number) => void
   notifyFallbackImgReady: (visitEpoch: number) => void
@@ -175,16 +188,82 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
   let l2DwellTimer: number | null = null
 
   const l1Cache = new Map<string, L1CacheRecord>()
-  let currentL2: L2CacheRecord | null = null
+  const l2Cache = new Map<string, L2CacheRecord>()
   const inFlightFits = new Map<string, InFlightFitJob>()
   let inFlightL2: InFlightL2Job | null = null
   const failedPrefetchKeys = new Set<string>()
+  const failedCompareL1Urls = new Set<string>()
+  const failedCompareL2Urls = new Set<string>()
   const loadingNeighborPages = new Set<number>()
+  let lastCompareActiveSide: LightboxCompareSide | null = null
+  let lastCompareActiveIndex: number | null = null
+  const compareZoomStates: Record<LightboxCompareSide, CompareZoomState> = {
+    left: { url: '', isZoomed: false, displayScale: 1 },
+    right: { url: '', isZoomed: false, displayScale: 1 },
+  }
+
+  const isCompareMode = computed(() => store.lightbox.mode === 'compare')
 
   const currentAsset = computed(() => {
     const index = store.selection.activeIndex
     return index === undefined ? null : store.getAssetAt(index)
   })
+
+  function resolveCompareAsset(side: LightboxCompareSide): Asset | null {
+    const pane = store.lightbox.compare[side]
+    if (pane.assetId === undefined) return null
+    if (pane.index !== undefined) {
+      const byIndex = store.getAssetAt(pane.index)
+      if (byIndex && byIndex.id === pane.assetId) return byIndex
+    }
+    for (const assets of store.paginatedAssets.values()) {
+      const found = assets.find((item) => item.id === pane.assetId)
+      if (found) return found
+    }
+    return null
+  }
+
+  const compareLeftAsset = computed(() =>
+    isCompareMode.value ? resolveCompareAsset('left') : null
+  )
+  const compareRightAsset = computed(() =>
+    isCompareMode.value ? resolveCompareAsset('right') : null
+  )
+
+  function getForegroundTargets(): Array<{ asset: Asset; url: string }> {
+    const targets: Array<{ asset: Asset; url: string }> = []
+    const seen = new Set<string>()
+
+    const pushAsset = (asset: Asset | null) => {
+      if (!asset || asset.type === 'video') return
+      const url = galleryApi.getAssetUrl(asset)
+      if (!url || seen.has(url)) return
+      seen.add(url)
+      targets.push({ asset, url })
+    }
+
+    if (isCompareMode.value) {
+      // 激活侧优先于另一侧抢占首个解码槽。
+      const activeSide = store.lightbox.compare.activeSide
+      const otherSide: LightboxCompareSide = activeSide === 'left' ? 'right' : 'left'
+      pushAsset(activeSide === 'left' ? compareLeftAsset.value : compareRightAsset.value)
+      pushAsset(otherSide === 'left' ? compareLeftAsset.value : compareRightAsset.value)
+      return targets
+    }
+
+    if (currentSelection.value) {
+      targets.push({ asset: currentSelection.value.asset, url: currentSelection.value.url })
+    }
+    return targets
+  }
+
+  function getForegroundUrlSet(): Set<string> {
+    const urls = new Set<string>()
+    for (const target of getForegroundTargets()) {
+      urls.add(target.url)
+    }
+    return urls
+  }
 
   const surface = createLightboxWebglSurface({
     onCanvasAttached: handleSurfaceCanvasAttached,
@@ -244,12 +323,39 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     surface.releaseTiles(job.tiles, job.contextGeneration)
   }
 
-  function releaseCurrentL2() {
+  function releaseAllL2() {
     cancelInFlightL2()
-    if (!currentL2) return
-    surface.releaseEntry(currentL2.entry)
-    currentL2 = null
+    if (l2Cache.size === 0) return
+    for (const record of l2Cache.values()) {
+      surface.releaseEntry(record.entry)
+    }
+    l2Cache.clear()
     bumpCacheVersion()
+  }
+
+  function releaseL2ForUrl(url: string) {
+    if (inFlightL2 && inFlightL2.url === url) {
+      cancelInFlightL2()
+    }
+    const existing = l2Cache.get(url)
+    if (!existing) return
+    surface.releaseEntry(existing.entry)
+    l2Cache.delete(url)
+    bumpCacheVersion()
+  }
+
+  function pruneUnusedL2(keepUrls: ReadonlySet<string>) {
+    if (inFlightL2 && !keepUrls.has(inFlightL2.url)) {
+      cancelInFlightL2()
+    }
+    let released = false
+    for (const [url, record] of l2Cache) {
+      if (keepUrls.has(url)) continue
+      surface.releaseEntry(record.entry)
+      l2Cache.delete(url)
+      released = true
+    }
+    if (released) bumpCacheVersion()
   }
 
   function cancelAllInFlightFits() {
@@ -287,13 +393,14 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     l1Cache.set(url, record)
   }
 
-  function getValidCurrentL2(url: string): L2CacheRecord | null {
-    if (!currentL2 || currentL2.url !== url) return null
-    if (currentL2.entry.contextGeneration !== surface.getContextGeneration()) {
-      currentL2 = null
+  function getValidL2(url: string): L2CacheRecord | null {
+    const record = l2Cache.get(url)
+    if (!record) return null
+    if (record.entry.contextGeneration !== surface.getContextGeneration()) {
+      l2Cache.delete(url)
       return null
     }
-    return currentL2
+    return record
   }
 
   function getRenderEntryForAsset(asset: Asset | null | undefined): GpuImageEntry | null {
@@ -303,16 +410,20 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     const url = galleryApi.getAssetUrl(asset)
     if (!url) return null
 
-    const sel = currentSelection.value
-    if (sel && sel.asset.id === asset.id && sel.url === url) {
-      const l2 = getValidCurrentL2(url)
-      if (l2) return l2.entry
-    }
+    const l2 = getValidL2(url)
+    if (l2) return l2.entry
     return getValidL1(url)?.entry ?? null
   }
 
   function hasReadyEntryForAsset(asset: Asset | null | undefined): boolean {
     return getRenderEntryForAsset(asset) !== null
+  }
+
+  function hasAssetDecodeFailed(asset: Asset | null | undefined): boolean {
+    if (!asset || asset.type === 'video') return false
+    const url = galleryApi.getAssetUrl(asset)
+    if (!url) return false
+    return failedCompareL1Urls.has(url)
   }
 
   function syncCurrentFrame() {
@@ -323,7 +434,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     }
 
     const glActive = isGlPipelineActive()
-    const l2 = glActive ? getValidCurrentL2(sel.url) : null
+    const l2 = glActive ? getValidL2(sel.url) : null
     const l1 = glActive ? getValidL1(sel.url) : null
 
     if (l2) {
@@ -379,7 +490,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     cancelAllInFlightFits()
     cancelInFlightL2()
     l1Cache.clear()
-    currentL2 = null
+    l2Cache.clear()
     paintedVisitEpoch.value = 0
     paintedSlotIds.value = new Set()
     syncWebglAvailable()
@@ -411,6 +522,8 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     webglFallbackMode = false
     l1FailedForEpoch = false
     l2FailedForEpoch = false
+    failedCompareL1Urls.clear()
+    failedCompareL2Urls.clear()
     syncWebglAvailable()
     syncCurrentFrame()
     if (isSessionInteractive()) {
@@ -420,7 +533,9 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
   }
 
   function computeNeighborIndexes(): number[] {
-    const index = store.selection.activeIndex
+    const index = isCompareMode.value
+      ? store.lightbox.compare[store.lightbox.compare.activeSide].index
+      : store.selection.activeIndex
     if (index === undefined || !store.view.preloadOriginalImagesForLightbox) return []
     const offsets = computeDirectionAwareOffsets(
       navDirection,
@@ -434,8 +549,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
 
   function computeDesiredNeighbors(): DesiredNeighborTarget[] {
     const indexes = computeNeighborIndexes()
-    const seenUrls = new Set<string>()
-    if (currentSelection.value?.url) seenUrls.add(currentSelection.value.url)
+    const seenUrls = getForegroundUrlSet()
 
     const targets: DesiredNeighborTarget[] = []
     for (let i = 0; i < indexes.length; i += 1) {
@@ -452,7 +566,9 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
 
   function buildPriorityRankMap(neighbors: DesiredNeighborTarget[]): Map<string, number> {
     const ranks = new Map<string, number>()
-    if (currentSelection.value?.url) ranks.set(currentSelection.value.url, 0)
+    for (const url of getForegroundUrlSet()) {
+      ranks.set(url, 0)
+    }
     for (const item of neighbors) {
       ranks.set(item.url, item.rank)
     }
@@ -482,7 +598,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     extraCount: number,
     candidateRank: number
   ): boolean {
-    const currentUrl = currentSelection.value?.url ?? ''
+    const foregroundUrls = getForegroundUrlSet()
     const budgetBytes = policy.l1BudgetBytes
     const maxEntries = policy.l1MaxEntries
 
@@ -493,7 +609,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     if (isWithinLimit()) return true
 
     const candidates = [...l1Cache.values()]
-      .filter((rec) => rec.url !== currentUrl)
+      .filter((rec) => !foregroundUrls.has(rec.url))
       .map((rec, order) => ({
         rec,
         rank: ranks.get(rec.url) ?? Number.POSITIVE_INFINITY,
@@ -514,9 +630,9 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     return isWithinLimit()
   }
 
-  // 上传完成或窗口收敛后的硬约束回收：先清窗外（Infinity），仍超预算再清最远低优先邻居，仅保护当前图。
+  // 上传完成或窗口收敛后的硬约束回收：先清窗外（Infinity），仍超预算再清最远低优先邻居，仅保护当前前景图。
   function pruneL1ToBudget(ranks: Map<string, number>) {
-    const currentUrl = currentSelection.value?.url ?? ''
+    const foregroundUrls = getForegroundUrlSet()
     const budgetBytes = policy.l1BudgetBytes
     const maxEntries = policy.l1MaxEntries
 
@@ -526,7 +642,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     if (!isOverLimit()) return
 
     const candidates = [...l1Cache.values()]
-      .filter((rec) => rec.url !== currentUrl)
+      .filter((rec) => !foregroundUrls.has(rec.url))
       .map((rec, order) => ({
         rec,
         rank: ranks.get(rec.url) ?? Number.POSITIVE_INFINITY,
@@ -548,7 +664,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
   function shouldCurrentRequestL2(): boolean {
     const sel = currentSelection.value
     if (!sel || l2FailedForEpoch || !isGlPipelineActive()) return false
-    if (getValidCurrentL2(sel.url)) return false
+    if (getValidL2(sel.url)) return false
 
     const maxTex = surface.getMaxTextureSize()
     const dims = computeL1Dimensions(
@@ -577,8 +693,36 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     return policy.l2DwellMs !== null && l2DwellElapsedForEpoch
   }
 
+  function shouldCompareAssetRequestL2(asset: Asset, url: string): boolean {
+    if (!isGlPipelineActive() || failedCompareL2Urls.has(url) || getValidL2(url)) return false
+
+    const maxTex = surface.getMaxTextureSize()
+    const dims = computeL1Dimensions(asset.width ?? 0, asset.height ?? 0, l1BucketEdge, maxTex)
+    if (dims.isFullResolution) return false
+
+    const l1 = getValidL1(url)
+    if (l1?.isFullResolution) return false
+
+    const zoomStates = [compareZoomStates.left, compareZoomStates.right].filter(
+      (state) => state.url === url && state.isZoomed
+    )
+    if (zoomStates.length === 0) return false
+
+    const maxScale = Math.max(...zoomStates.map((state) => state.displayScale))
+    if (!l1) return true
+    return needsL2ForDisplayScale(
+      asset.width ?? 0,
+      asset.height ?? 0,
+      l1.texWidth,
+      l1.texHeight,
+      maxScale,
+      viewportDpr
+    )
+  }
+
   function armL2DwellTimerIfNeeded() {
     clearL2DwellTimer()
+    if (isCompareMode.value) return
     const sel = currentSelection.value
     if (
       !sel ||
@@ -587,7 +731,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       !isGlPipelineActive() ||
       l2DwellElapsedForEpoch ||
       l2FailedForEpoch ||
-      getValidCurrentL2(sel.url)
+      getValidL2(sel.url)
     ) {
       return
     }
@@ -724,11 +868,14 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
           entry,
         })
         failedPrefetchKeys.delete(getPrefetchFailureKey(url, targetBucket))
+        failedCompareL1Urls.delete(url)
         bumpCacheVersion()
 
         if (currentSelection.value?.url === url) {
           l1FailedForEpoch = false
           syncCurrentFrame()
+          surface.renderNow()
+        } else if (isCompareMode.value && getForegroundUrlSet().has(url)) {
           surface.renderNow()
         }
       })
@@ -738,6 +885,10 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
           console.warn('Failed to decode lightbox L1 image:', error)
           l1FailedForEpoch = true
           syncCurrentFrame()
+        } else if (isCompareMode.value && getForegroundUrlSet().has(url)) {
+          console.warn('Failed to decode lightbox compare L1 image:', error)
+          failedCompareL1Urls.add(url)
+          bumpCacheVersion()
         } else {
           // 记住坏邻图，避免同一轮预热陷入无限重试循环；用户真正切到该图时仍允许前景重试一次。
           failedPrefetchKeys.add(getPrefetchFailureKey(url, targetBucket))
@@ -757,26 +908,31 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     return true
   }
 
-  function startCurrentL2Job(selection: PhotoSelection): boolean {
+  function startL2Job(asset: Asset, url: string, expectedEpoch: number | null): boolean {
     if (inFlightL2 || !surface.ensureReady()) return false
 
     const pool = ensureWorkerPool()
     const maxTileEdge = computeEffectiveTileMaxEdge(surface.getMaxTextureSize())
     const contextGeneration = surface.getContextGeneration()
     const tiles: GpuTileTexture[] = []
-    let actualWidth = selection.asset.width ?? 0
-    let actualHeight = selection.asset.height ?? 0
+    let actualWidth = asset.width ?? 0
+    let actualHeight = asset.height ?? 0
+
+    const isJobStillRelevant = () =>
+      expectedEpoch !== null
+        ? isCurrentEpoch(expectedEpoch)
+        : isCompareMode.value && getForegroundUrlSet().has(url)
 
     let job!: InFlightL2Job
     const handle = pool.startFullTiles({
-      url: selection.url,
+      url,
       maxTileEdge,
       initialCredits: LIGHTBOX_TILE_PREFETCH_CREDITS,
       onMeta: (size) => {
         if (
-          selection.asset.width &&
-          selection.asset.height &&
-          (size.width !== selection.asset.width || size.height !== selection.asset.height)
+          asset.width &&
+          asset.height &&
+          (size.width !== asset.width || size.height !== asset.height)
         ) {
           throw new Error(
             `Lightbox L2 dimensions do not match metadata: ${size.width}x${size.height}`
@@ -793,10 +949,10 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
           width: decodedTile.width,
           height: decodedTile.height,
           priority: 'foreground',
-          isCancelled: () => job.cancelled || !isCurrentEpoch(selection.visitEpoch),
+          isCancelled: () => job.cancelled || !isJobStillRelevant(),
         })
         if (!uploaded) return
-        if (job.cancelled || !isCurrentEpoch(selection.visitEpoch)) {
+        if (job.cancelled || !isJobStillRelevant()) {
           surface.releaseTiles([uploaded], contextGeneration)
           return
         }
@@ -806,8 +962,8 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     if (!handle) return false
 
     job = {
-      visitEpoch: selection.visitEpoch,
-      url: selection.url,
+      visitEpoch: expectedEpoch,
+      url,
       tiles,
       contextGeneration,
       cancelled: false,
@@ -821,7 +977,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
           !completed ||
           job.cancelled ||
           !isSessionInteractive() ||
-          !isCurrentEpoch(selection.visitEpoch) ||
+          !isJobStillRelevant() ||
           contextGeneration !== surface.getContextGeneration() ||
           tiles.length === 0
         ) {
@@ -831,13 +987,14 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
         }
 
         const totalBytes = tiles.reduce((sum, tile) => sum + tile.bytes, 0)
-        if (currentL2) {
-          surface.releaseEntry(currentL2.entry)
+        const existing = l2Cache.get(url)
+        if (existing) {
+          surface.releaseEntry(existing.entry)
         }
-        currentL2 = {
-          url: selection.url,
+        l2Cache.set(url, {
+          url,
           entry: {
-            url: selection.url,
+            url,
             tier: 'l2',
             sourceWidth: actualWidth,
             sourceHeight: actualHeight,
@@ -845,10 +1002,15 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
             bytes: totalBytes,
             contextGeneration,
           },
+        })
+        pruneUnusedL2(getForegroundUrlSet())
+        if (expectedEpoch !== null) {
+          l2FailedForEpoch = false
+          syncCurrentFrame()
+        } else {
+          failedCompareL2Urls.delete(url)
         }
-        l2FailedForEpoch = false
         bumpCacheVersion()
-        syncCurrentFrame()
         surface.renderNow()
       })
       .catch((error: unknown) => {
@@ -858,10 +1020,15 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
         job.handle.cancel()
         surface.releaseTiles(tiles, contextGeneration)
         if (wasAlreadyCancelled) return
-        if (isCurrentEpoch(selection.visitEpoch)) {
+        if (isJobStillRelevant()) {
           console.warn('Failed to load lightbox L2 tiles:', error)
-          l2FailedForEpoch = true
-          syncCurrentFrame()
+          if (expectedEpoch !== null) {
+            l2FailedForEpoch = true
+            syncCurrentFrame()
+          } else {
+            failedCompareL2Urls.add(url)
+            bumpCacheVersion()
+          }
         }
       })
       .finally(() => {
@@ -908,15 +1075,15 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       return
     }
 
-    const sel = currentSelection.value
-    const currentUrl = sel?.url ?? ''
+    const foregroundTargets = getForegroundTargets()
+    const foregroundUrls = getForegroundUrlSet()
     const neighbors = computeDesiredNeighbors()
     const ranks = buildPriorityRankMap(neighbors)
     const desiredUrls = new Set(ranks.keys())
 
     // 1. 按最新选择重算全部在途 L1 任务（包含已离开的前景图）：仍是邻居降级，出窗立即取消。
     for (const [url, job] of inFlightFits) {
-      if (url === currentUrl) {
+      if (foregroundUrls.has(url)) {
         job.priority = 'foreground'
       } else if (desiredUrls.has(url)) {
         job.priority = 'prefetch'
@@ -927,45 +1094,102 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       }
     }
 
-    // 2. 前景当前图最高优先级（不重复并发解码同一 URL 的两张 8K）。
+    // 2. 前景图最高优先级（不重复并发解码同一 URL 的两张 8K）。
     let foregroundNeedsSlot = false
-    if (sel) {
-      const existingL1 = getValidL1(sel.url)
-      const hasFreshL1 = existingL1 !== null && isL1FreshForBucket(existingL1)
-      const hasL2 = getValidCurrentL2(sel.url) !== null
-      const wantsL2 = shouldCurrentRequestL2()
-      const currentFitInFlight = inFlightFits.get(sel.url)
+    let allForegroundHaveSharpFrame = true
 
-      if (wantsL2 && !hasL2 && !inFlightL2 && !currentFitInFlight) {
-        foregroundNeedsSlot = true
-        if (!startCurrentL2Job(sel)) {
-          cancelLowestPriorityPrefetch(ranks)
-          return
+    if (isCompareMode.value) {
+      const maxTex = surface.getMaxTextureSize()
+      for (const target of foregroundTargets) {
+        const existingL1 = getValidL1(target.url)
+        const hasFreshL1 = existingL1 !== null && isL1FreshForBucket(existingL1)
+        const hasL2 = getValidL2(target.url) !== null
+        const wantsL2 = shouldCompareAssetRequestL2(target.asset, target.url)
+        const fitInFlight = inFlightFits.get(target.url)
+
+        if (!existingL1 && !hasL2) {
+          allForegroundHaveSharpFrame = false
         }
-      } else if (!hasFreshL1 && !hasL2 && !l1FailedForEpoch && !currentFitInFlight && !inFlightL2) {
-        foregroundNeedsSlot = true
-        const estTarget = computeL1Dimensions(
-          sel.asset.width ?? 0,
-          sel.asset.height ?? 0,
-          l1BucketEdge,
-          surface.getMaxTextureSize()
-        )
-        const estBytes =
-          estTarget.width > 0 && estTarget.height > 0
-            ? estimateTextureBytes(estTarget.width, estTarget.height, true)
-            : 0
-        evictL1ForCandidate(ranks, estBytes, existingL1 ? 0 : 1, 0)
-        if (!startL1Job(sel.asset, sel.url, 'foreground', l1BucketEdge)) {
-          cancelLowestPriorityPrefetch(ranks)
-          return
+
+        if (wantsL2 && !hasL2 && !inFlightL2 && !fitInFlight) {
+          foregroundNeedsSlot = true
+          if (!startL2Job(target.asset, target.url, null)) {
+            cancelLowestPriorityPrefetch(ranks)
+            return
+          }
+        } else if (
+          !hasFreshL1 &&
+          !hasL2 &&
+          !failedCompareL1Urls.has(target.url) &&
+          !fitInFlight &&
+          (!inFlightL2 || inFlightL2.url !== target.url)
+        ) {
+          foregroundNeedsSlot = true
+          const estTarget = computeL1Dimensions(
+            target.asset.width ?? 0,
+            target.asset.height ?? 0,
+            l1BucketEdge,
+            maxTex
+          )
+          const estBytes =
+            estTarget.width > 0 && estTarget.height > 0
+              ? estimateTextureBytes(estTarget.width, estTarget.height, true)
+              : 0
+          evictL1ForCandidate(ranks, estBytes, existingL1 ? 0 : 1, 0)
+          if (!startL1Job(target.asset, target.url, 'foreground', l1BucketEdge)) {
+            cancelLowestPriorityPrefetch(ranks)
+            return
+          }
+        }
+      }
+    } else {
+      const sel = currentSelection.value
+      if (sel) {
+        const existingL1 = getValidL1(sel.url)
+        const hasFreshL1 = existingL1 !== null && isL1FreshForBucket(existingL1)
+        const hasL2 = getValidL2(sel.url) !== null
+        const wantsL2 = shouldCurrentRequestL2()
+        const currentFitInFlight = inFlightFits.get(sel.url)
+
+        if (!existingL1 && !hasL2) {
+          allForegroundHaveSharpFrame = false
+        }
+
+        if (wantsL2 && !hasL2 && !inFlightL2 && !currentFitInFlight) {
+          foregroundNeedsSlot = true
+          if (!startL2Job(sel.asset, sel.url, sel.visitEpoch)) {
+            cancelLowestPriorityPrefetch(ranks)
+            return
+          }
+        } else if (
+          !hasFreshL1 &&
+          !hasL2 &&
+          !l1FailedForEpoch &&
+          !currentFitInFlight &&
+          !inFlightL2
+        ) {
+          foregroundNeedsSlot = true
+          const estTarget = computeL1Dimensions(
+            sel.asset.width ?? 0,
+            sel.asset.height ?? 0,
+            l1BucketEdge,
+            surface.getMaxTextureSize()
+          )
+          const estBytes =
+            estTarget.width > 0 && estTarget.height > 0
+              ? estimateTextureBytes(estTarget.width, estTarget.height, true)
+              : 0
+          evictL1ForCandidate(ranks, estBytes, existingL1 ? 0 : 1, 0)
+          if (!startL1Job(sel.asset, sel.url, 'foreground', l1BucketEdge)) {
+            cancelLowestPriorityPrefetch(ranks)
+            return
+          }
         }
       }
     }
 
-    // 3. 当前图尚无任何高清帧且还在解码时，暂缓邻图预热，把 CPU/IO 全力让给当前图。
-    const currentHasSharpFrame =
-      !sel || getValidL1(sel.url) !== null || getValidCurrentL2(sel.url) !== null
-    if (!currentHasSharpFrame || foregroundNeedsSlot) {
+    // 3. 当前前景图尚无任何高清帧且还在解码时，暂缓邻图预热，把 CPU/IO 全力让给前景图。
+    if (!allForegroundHaveSharpFrame || foregroundNeedsSlot) {
       return
     }
 
@@ -1027,8 +1251,10 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     clearL2DwellTimer()
     loadingNeighborPages.clear()
     failedPrefetchKeys.clear()
+    failedCompareL1Urls.clear()
+    failedCompareL2Urls.clear()
     cancelAllInFlightFits()
-    releaseCurrentL2()
+    releaseAllL2()
     releaseAllL1Cache()
     surface.drainUploads()
     surface.clearCanvas()
@@ -1039,6 +1265,10 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     paintedVisitEpoch.value = 0
     paintedSlotIds.value = new Set()
     lastActiveIndex = null
+    lastCompareActiveSide = null
+    lastCompareActiveIndex = null
+    compareZoomStates.left = { url: '', isZoomed: false, displayScale: 1 }
+    compareZoomStates.right = { url: '', isZoomed: false, displayScale: 1 }
     navDirection = 1
     webglFallbackMode = false
     workerFatalUnavailable = false
@@ -1084,11 +1314,44 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       return
     }
 
+    if (isCompareMode.value) {
+      clearL2DwellTimer()
+      currentSelection.value = null
+      currentFrame.value = EMPTY_FRAME
+      paintedVisitEpoch.value = 0
+
+      const activeSide = store.lightbox.compare.activeSide
+      const activeIndex = store.lightbox.compare[activeSide].index
+      if (activeIndex !== undefined) {
+        // 仅在同一激活侧连续切图时更新预取方向，切换左右焦点不改写方向。
+        if (lastCompareActiveSide === activeSide && lastCompareActiveIndex !== null) {
+          const delta = activeIndex - lastCompareActiveIndex
+          if (delta > 0) navDirection = 1
+          else if (delta < 0) navDirection = -1
+        }
+        lastCompareActiveSide = activeSide
+        lastCompareActiveIndex = activeIndex
+      }
+
+      const foregroundUrls = getForegroundUrlSet()
+      pruneUnusedL2(foregroundUrls)
+      for (const url of foregroundUrls) {
+        const cachedL1 = getValidL1(url)
+        if (cachedL1) touchL1(url, cachedL1)
+      }
+
+      surface.requestRender()
+      schedule()
+      return
+    }
+
+    lastCompareActiveSide = null
+    lastCompareActiveIndex = null
     const index = store.selection.activeIndex
     const asset = currentAsset.value
     if (index === undefined || !asset || asset.type === 'video') {
       clearL2DwellTimer()
-      releaseCurrentL2()
+      releaseAllL2()
       currentSelection.value = null
       currentFrame.value = EMPTY_FRAME
       paintedVisitEpoch.value = 0
@@ -1128,11 +1391,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     l2FailedForEpoch = false
     l1FailedForEpoch = false
 
-    if (currentL2 && currentL2.url !== url) {
-      releaseCurrentL2()
-    } else if (inFlightL2 && inFlightL2.url !== url) {
-      cancelInFlightL2()
-    }
+    pruneUnusedL2(new Set([url]))
 
     const cachedL1 = getValidL1(url)
     if (cachedL1) touchL1(url, cachedL1)
@@ -1186,11 +1445,44 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     }
 
     if (policy.releaseL2OnFitReturn) {
-      releaseCurrentL2()
+      const sel = currentSelection.value
+      if (sel) releaseL2ForUrl(sel.url)
       syncCurrentFrame()
       surface.requestRender()
     } else {
       armL2DwellTimerIfNeeded()
+    }
+  }
+
+  function setCompareZoomState(
+    side: LightboxCompareSide,
+    asset: Asset | null,
+    isZoomed: boolean,
+    displayScale: number
+  ) {
+    const url = asset ? galleryApi.getAssetUrl(asset) : ''
+    const prevUrl = compareZoomStates[side].url
+    compareZoomStates[side] = { url, isZoomed, displayScale }
+
+    if (!isSessionInteractive() || !isCompareMode.value) return
+
+    if (isZoomed && url) {
+      schedule()
+      return
+    }
+
+    if (policy.releaseL2OnFitReturn) {
+      const otherSide: LightboxCompareSide = side === 'left' ? 'right' : 'left'
+      const candidateUrl = url || prevUrl
+      if (
+        candidateUrl &&
+        !(
+          compareZoomStates[otherSide].url === candidateUrl && compareZoomStates[otherSide].isZoomed
+        )
+      ) {
+        releaseL2ForUrl(candidateUrl)
+        surface.requestRender()
+      }
     }
   }
 
@@ -1225,6 +1517,14 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     [
       () => store.lightbox.isOpen,
       () => store.lightbox.isClosing,
+      () => store.lightbox.mode,
+      () => store.lightbox.compare.activeSide,
+      () => store.lightbox.compare.left.assetId,
+      () => store.lightbox.compare.left.index,
+      () => store.lightbox.compare.right.assetId,
+      () => store.lightbox.compare.right.index,
+      () => (compareLeftAsset.value ? galleryApi.getAssetUrl(compareLeftAsset.value) : ''),
+      () => (compareRightAsset.value ? galleryApi.getAssetUrl(compareRightAsset.value) : ''),
       () => store.selection.activeIndex,
       () => currentAsset.value?.id,
       () => currentAsset.value?.hash,
@@ -1263,8 +1563,10 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     surface,
     getRenderEntryForAsset,
     hasReadyEntryForAsset,
+    hasAssetDecodeFailed,
     setViewportMetrics,
     setZoomState,
+    setCompareZoomState,
     notifyThumbnailReady,
     notifyThumbnailError,
     notifyFallbackImgReady,

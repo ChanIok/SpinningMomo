@@ -14,6 +14,7 @@ import {
   useGalleryAssetActions,
   useGalleryData,
   useGalleryFolderActions,
+  useGalleryLightbox,
   useGallerySelection,
   useGalleryPinchZoom,
   useVisibleAssetTags,
@@ -51,6 +52,7 @@ const overlayHistory = useGalleryOverlayHistory()
 const assetActions = useGalleryAssetActions()
 const folderActions = useGalleryFolderActions()
 const gallerySelection = useGallerySelection()
+const lightbox = useGalleryLightbox()
 const { t } = useI18n()
 const galleryContentRef = ref<InstanceType<typeof GalleryContent> | null>(null)
 const lightboxReady = ref(false)
@@ -461,6 +463,13 @@ function handleKeydown(event: KeyboardEvent) {
     case 'X':
       event.preventDefault()
       toggleSelectedAssetsRejected()
+      return
+    case 'c':
+    case 'C':
+      if (!store.isCompactWindow && lightbox.canOpenCompareFromSelection.value) {
+        event.preventDefault()
+        void lightbox.openCompareFromSelection('keyboard')
+      }
       return
   }
 }

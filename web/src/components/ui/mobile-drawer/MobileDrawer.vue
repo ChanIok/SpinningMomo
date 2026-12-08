@@ -26,7 +26,7 @@ interface MobileDrawerProps {
   class?: HTMLAttributes['class']
   /** 抽屉没有可见标题时，给 dialog 提供无障碍名称。 */
   ariaLabel?: string
-  /** Teleport 后的层级；沉浸式暗房需要覆盖自身的 z-index。 */
+  /** Teleport 后的层级；默认位于沉浸式暗房（40）之上、全站 Dialog/Popover（50）之下。 */
   zIndex?: number
   /** 是否由抽屉自身消费 Escape；需要由外层历史协调器处理时关闭。 */
   closeOnEscape?: boolean
@@ -36,7 +36,7 @@ interface MobileDrawerProps {
 
 const props = withDefaults(defineProps<MobileDrawerProps>(), {
   side: 'bottom',
-  zIndex: 50,
+  zIndex: 45,
   closeOnEscape: true,
   showHandle: true,
   dismissible: true,
@@ -412,7 +412,7 @@ const overlayDynamicStyle = computed(() => {
     <Transition :name="transitionName" :duration="{ enter: 250, leave: 180 }">
       <div
         v-if="open"
-        class="mobile-drawer-root pointer-events-auto fixed inset-0 z-50 flex"
+        class="mobile-drawer-root pointer-events-auto fixed inset-0 flex"
         :class="containerPlacementClass"
         :style="{ zIndex: props.zIndex }"
         role="dialog"

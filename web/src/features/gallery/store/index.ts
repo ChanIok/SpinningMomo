@@ -57,6 +57,7 @@ export const useGalleryStore = defineStore('gallery', () => {
   })
   // 交互层：负责 selection/lightbox/details focus，并依赖 query 结果做就地 patch。
   const interactionSlice = createInteractionSlice({
+    settings: gallerySettings,
     totalCount: querySlice.totalCount,
     paginatedAssets: querySlice.paginatedAssets,
     layoutMetaItems: querySlice.layoutMetaItems,

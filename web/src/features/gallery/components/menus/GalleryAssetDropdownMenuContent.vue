@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { isLocalAccess } from '@/core/access'
-import { Copy, Eraser, ExternalLink, FolderOpen, Star, Trash2, X } from '@lucide/vue'
+import { Columns2, Copy, Eraser, ExternalLink, FolderOpen, Star, Trash2, X } from '@lucide/vue'
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -12,20 +12,54 @@ import {
   DropdownMenuSubTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Kbd, KbdGroup } from '@/components/ui/kbd'
-import { useGalleryAssetActions } from '../../composables'
+import { useGalleryAssetActions, useGalleryLightbox } from '../../composables'
+import { useGalleryStore } from '../../store'
 import GalleryPasteDropdownMenuItem from './GalleryPasteDropdownMenuItem.vue'
 import GallerySelectionDropdownMenu from './GallerySelectionDropdownMenu.vue'
 
 const { t } = useI18n()
+const store = useGalleryStore()
 const assetActions = useGalleryAssetActions()
+const lightbox = useGalleryLightbox()
 // 下拉菜单与右键菜单共享同一套宿主机能力边界。
 const canUseLocalFileSystem = computed(() => isLocalAccess())
+const showCompareMenuItem = computed(() => !store.isCompactWindow)
+const isInCompareMode = computed(() => store.lightbox.isOpen && lightbox.isCompareMode.value)
+const canTriggerCompare = computed(() => {
+  if (isInCompareMode.value) return true
+  if (store.lightbox.isOpen) return lightbox.canEnterCompareInLightbox.value
+  return lightbox.canOpenCompareFromSelection.value
+})
 const ratingOptions = [1, 2, 3, 4, 5] as const
+
+function handleCompareAction() {
+  if (store.lightbox.isOpen) {
+    void lightbox.toggleCompareMode()
+    return
+  }
+  void lightbox.openCompareFromSelection('mouse')
+}
 </script>
 
 <template>
-  <GallerySelectionDropdownMenu />
-  <DropdownMenuSeparator />
+  <template v-if="!isInCompareMode">
+    <GallerySelectionDropdownMenu />
+    <DropdownMenuSeparator />
+  </template>
+  <template v-if="showCompareMenuItem">
+    <DropdownMenuItem :disabled="!canTriggerCompare" @click="handleCompareAction">
+      <Columns2 />
+      {{
+        isInCompareMode
+          ? t('gallery.contextMenu.compare.exitLabel')
+          : t('gallery.contextMenu.compare.label')
+      }}
+      <DropdownMenuShortcut>
+        <Kbd>C</Kbd>
+      </DropdownMenuShortcut>
+    </DropdownMenuItem>
+    <DropdownMenuSeparator />
+  </template>
   <!-- 远端隐藏文件打开、资源管理器和系统剪贴板入口。 -->
   <template v-if="canUseLocalFileSystem">
     <DropdownMenuItem

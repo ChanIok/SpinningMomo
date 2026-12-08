@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { isLocalAccess } from '@/core/access'
-import { Copy, Eraser, ExternalLink, FolderOpen, Star, Trash2, X } from '@lucide/vue'
+import { Columns2, Copy, Eraser, ExternalLink, FolderOpen, Star, Trash2, X } from '@lucide/vue'
 import {
   ContextMenuItem,
   ContextMenuSeparator,
@@ -12,16 +12,48 @@ import {
   ContextMenuSubTrigger,
 } from '@/components/ui/context-menu'
 import { Kbd, KbdGroup } from '@/components/ui/kbd'
-import { useGalleryAssetActions } from '../../composables'
+import { useGalleryAssetActions, useGalleryLightbox } from '../../composables'
+import { useGalleryStore } from '../../store'
 
 const { t } = useI18n()
+const store = useGalleryStore()
 const assetActions = useGalleryAssetActions()
+const lightbox = useGalleryLightbox()
 // 打开默认程序、资源管理器和系统剪贴板都属于 local 能力。
 const canUseLocalFileSystem = computed(() => isLocalAccess())
+const showCompareMenuItem = computed(() => !store.isCompactWindow)
+const isInCompareMode = computed(() => store.lightbox.isOpen && lightbox.isCompareMode.value)
+const canTriggerCompare = computed(() => {
+  if (isInCompareMode.value) return true
+  if (store.lightbox.isOpen) return lightbox.canEnterCompareInLightbox.value
+  return lightbox.canOpenCompareFromSelection.value
+})
 const ratingOptions = [1, 2, 3, 4, 5] as const
+
+function handleCompareAction() {
+  if (store.lightbox.isOpen) {
+    void lightbox.toggleCompareMode()
+    return
+  }
+  void lightbox.openCompareFromSelection('mouse')
+}
 </script>
 
 <template>
+  <template v-if="showCompareMenuItem">
+    <ContextMenuItem :disabled="!canTriggerCompare" @click="handleCompareAction">
+      <Columns2 />
+      {{
+        isInCompareMode
+          ? t('gallery.contextMenu.compare.exitLabel')
+          : t('gallery.contextMenu.compare.label')
+      }}
+      <ContextMenuShortcut>
+        <Kbd>C</Kbd>
+      </ContextMenuShortcut>
+    </ContextMenuItem>
+    <ContextMenuSeparator />
+  </template>
   <!-- LAN 仍可管理图库标签，但不展示宿主机文件操作。 -->
   <template v-if="canUseLocalFileSystem">
     <ContextMenuItem

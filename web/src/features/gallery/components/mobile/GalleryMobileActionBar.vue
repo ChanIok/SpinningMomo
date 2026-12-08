@@ -584,7 +584,6 @@ async function handleDownload() {
   <MobileDrawer
     :open="ratingSheetOpen"
     side="bottom"
-    :z-index="110"
     :aria-label="t('gallery.mobile.sheet.ratingTitle')"
     class="rounded-t-2xl"
     @close="ratingSheetOpen = false"
@@ -630,7 +629,6 @@ async function handleDownload() {
   <MobileDrawer
     :open="tagSheetOpen"
     side="bottom"
-    :z-index="110"
     :aria-label="t('gallery.mobile.sheet.tagsTitle')"
     class="max-h-[82vh] overflow-y-auto rounded-t-2xl supports-[height:100dvh]:max-h-[82dvh]"
     @close="tagSheetOpen = false"
@@ -647,7 +645,6 @@ async function handleDownload() {
   <MobileDrawer
     :open="moreSheetOpen"
     side="bottom"
-    :z-index="110"
     :aria-label="t('gallery.mobile.sheet.moreTitle')"
     class="max-h-[86vh] overflow-y-auto rounded-t-2xl pt-2 supports-[height:100dvh]:max-h-[86dvh]"
     @close="moreSheetOpen = false"

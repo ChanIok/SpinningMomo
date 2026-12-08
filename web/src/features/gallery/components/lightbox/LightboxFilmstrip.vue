@@ -3,7 +3,12 @@ import { ref, computed, watch, nextTick, onMounted } from 'vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { Play } from '@lucide/vue'
 import { galleryApi } from '../../api'
-import { useGalleryData, useGallerySelection } from '../../composables'
+import { useGalleryData, useGalleryLightbox, useGallerySelection } from '../../composables'
+import { isComparableAsset } from '../../composables/useGalleryLightbox'
+import {
+  endCompareAssetDrag,
+  prepareCompareAssetDrag,
+} from '../../composables/useGalleryDragPayload'
 import { useGalleryStore } from '../../store'
 import ScrollArea from '@/components/ui/scroll-area/ScrollArea.vue'
 import ScrollBar from '@/components/ui/scroll-area/ScrollBar.vue'
@@ -12,6 +17,7 @@ import MediaStatusChips from '../asset/MediaStatusChips.vue'
 const store = useGalleryStore()
 const gallerySelection = useGallerySelection()
 const galleryData = useGalleryData()
+const lightbox = useGalleryLightbox()
 
 const scrollAreaRef = ref<InstanceType<typeof ScrollArea> | null>(null)
 const filmstripRef = ref<HTMLElement | null>(null)
@@ -20,6 +26,10 @@ const THUMBNAIL_SIZE = 64
 const THUMBNAIL_GAP = 12
 
 const totalCount = computed(() => store.totalCount)
+const isCompareMode = computed(() => store.lightbox.mode === 'compare')
+const compareLeftAssetId = computed(() => store.lightbox.compare.left.assetId)
+const compareRightAssetId = computed(() => store.lightbox.compare.right.assetId)
+const compareActiveSide = computed(() => store.lightbox.compare.activeSide)
 const currentIndex = computed(() => store.selection.activeIndex ?? 0)
 const selectedIds = computed(() => store.selection.selectedIds)
 
@@ -50,17 +60,32 @@ function getAssetAtIndex(index: number) {
 const virtualItems = computed(() => virtualizer.value.getVirtualItems())
 
 const filmstripItems = computed(() => {
+  const comparing = isCompareMode.value
+  const leftId = compareLeftAssetId.value
+  const rightId = compareRightAssetId.value
+  const activeSide = compareActiveSide.value
+
   // 把模板里重复读取的派生字段前置到 computed，降低渲染阶段重复计算。
   return virtualItems.value.map((item) => {
     const asset = getAssetAtIndex(item.index)
-    const isSelected = asset ? selectedIds.value.has(asset.id) : false
+    const isVideo = asset?.type === 'video'
+    const isComparable = isComparableAsset(asset)
+    const isCompareLeft = comparing && asset !== null && asset.id === leftId
+    const isCompareRight = comparing && asset !== null && asset.id === rightId
+    const isCompareActive =
+      comparing &&
+      ((activeSide === 'left' && isCompareLeft) || (activeSide === 'right' && isCompareRight))
+    const isCompareSecondary = comparing && (isCompareLeft || isCompareRight) && !isCompareActive
+    const isSelected = !comparing && asset ? selectedIds.value.has(asset.id) : false
     return {
       ...item,
       asset,
       thumbnailUrl: asset ? galleryApi.getThumbnailUrl(asset.hash) : '',
       isSelected,
-      isVideo: asset?.type === 'video',
-      isCurrent: item.index === currentIndex.value,
+      isVideo,
+      isCurrent: comparing ? isCompareActive : item.index === currentIndex.value,
+      isCompareSecondary,
+      isCompareDisabled: comparing && !isComparable,
       rating: asset?.rating ?? 0,
       reviewFlag: asset?.reviewFlag ?? 'none',
     }
@@ -111,7 +136,30 @@ function handleThumbnailClick(index: number, event: MouseEvent) {
     return
   }
 
+  if (isCompareMode.value) {
+    if (!isComparableAsset(asset)) {
+      return
+    }
+    void lightbox.setCompareSlotIndex(compareActiveSide.value, index, {
+      swapIfInOtherSlot: false,
+    })
+    return
+  }
+
   void gallerySelection.handleAssetClick(asset, event, index)
+}
+
+function handleThumbnailDragStart(index: number, event: DragEvent) {
+  const asset = getAssetAtIndex(index)
+  if (!isCompareMode.value || !asset || !isComparableAsset(asset)) {
+    event.preventDefault()
+    return
+  }
+  prepareCompareAssetDrag(event, asset.id)
+}
+
+function handleThumbnailDragEnd() {
+  endCompareAssetDrag()
 }
 
 function handleThumbnailContextMenu(index: number, event: MouseEvent) {
@@ -122,6 +170,22 @@ function handleThumbnailContextMenu(index: number, event: MouseEvent) {
 
   event.preventDefault()
   event.stopPropagation()
+
+  if (isCompareMode.value) {
+    // 对比模式下右键底片与单击走同一套槽位语义，确保选区与激活槽始终一致，视频/不可对比项不响应。
+    if (!isComparableAsset(asset)) {
+      return
+    }
+    void lightbox
+      .setCompareSlotIndex(compareActiveSide.value, index, { swapIfInOtherSlot: false })
+      .then((ok) => {
+        if (ok) {
+          store.openContextMenuForAsset(event)
+        }
+      })
+    return
+  }
+
   // 先同步 selection 语义，再打开共享右键菜单，和主视图保持一致。
   void gallerySelection.handleAssetContextMenu(asset, event, index).then(() => {
     store.openContextMenuForAsset(event)
@@ -161,26 +225,30 @@ function handleWheel(event: WheelEvent) {
           >
             <div
               v-if="item.asset"
-              class="filmstrip-thumbnail group relative h-full w-full cursor-pointer overflow-hidden rounded-sm transition-all duration-200 select-none"
+              class="filmstrip-thumbnail group relative h-full w-full overflow-hidden rounded-sm transition-all duration-200 select-none"
               :class="{
+                'cursor-not-allowed opacity-35': item.isCompareDisabled,
                 'scale-110 ring-2 ring-primary': item.isCurrent,
+                'ring-2 ring-foreground/55': item.isCompareSecondary,
                 'bg-foreground/20': item.isSelected,
               }"
+              :draggable="isCompareMode && !item.isCompareDisabled"
               @click="handleThumbnailClick(item.index, $event)"
+              @dragstart="handleThumbnailDragStart(item.index, $event)"
+              @dragend="handleThumbnailDragEnd"
               @contextmenu="handleThumbnailContextMenu(item.index, $event)"
-              @selectstart.prevent
             >
               <img
                 :src="item.thumbnailUrl"
                 :alt="item.asset.name"
-                class="h-full w-full object-contain object-center"
+                class="pointer-events-none h-full w-full object-contain object-center"
                 draggable="false"
-                @dragstart.prevent
               />
 
               <div
-                class="absolute inset-0 bg-transparent transition-all group-hover:bg-foreground/10"
+                class="absolute inset-0 bg-transparent transition-all"
                 :class="{
+                  'group-hover:bg-foreground/10': !item.isCompareDisabled,
                   'bg-foreground/12': item.isSelected,
                   'bg-foreground/18': item.isCurrent,
                 }"

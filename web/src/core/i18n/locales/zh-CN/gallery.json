@@ -1,4 +1,6 @@
 {
+  "gallery.contextMenu.compare.exitLabel": "退出对比",
+  "gallery.contextMenu.compare.label": "双图对比",
   "gallery.contextMenu.copyFiles.failedTitle": "复制文件失败",
   "gallery.contextMenu.copyFiles.label": "复制文件",
   "gallery.contextMenu.copyFiles.partialDescription": "已复制 {copied} 项，失败 {failed} 项，未找到 {notFound} 项",
@@ -283,6 +285,11 @@
   "gallery.lightbox.toolbar.actualTitle": "实际像素",
   "gallery.lightbox.toolbar.backTitle": "返回图库",
   "gallery.lightbox.toolbar.closeTitle": "关闭",
+  "gallery.lightbox.toolbar.compareEnterTitle": "双图对比",
+  "gallery.lightbox.toolbar.compareExitTitle": "退出对比",
+  "gallery.lightbox.toolbar.compareSwapTitle": "互换左右照片",
+  "gallery.lightbox.toolbar.compareSyncOffTitle": "同步缩放与平移",
+  "gallery.lightbox.toolbar.compareSyncOnTitle": "同步缩放与平移（按住 Alt 拖动可单独微调）",
   "gallery.lightbox.toolbar.detailsTitle": "查看详情",
   "gallery.lightbox.toolbar.exitImmersiveTitle": "退出沉浸模式",
   "gallery.lightbox.toolbar.filmstripHideTitle": "隐藏底片栏",

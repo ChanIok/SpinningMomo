@@ -1,4 +1,6 @@
 {
+  "gallery.contextMenu.compare.exitLabel": "Exit Compare",
+  "gallery.contextMenu.compare.label": "Compare Side by Side",
   "gallery.contextMenu.copyFiles.failedTitle": "Failed to copy files",
   "gallery.contextMenu.copyFiles.label": "Copy Files",
   "gallery.contextMenu.copyFiles.partialDescription": "{copied} copied, {failed} failed, {notFound} not found",
@@ -285,6 +287,11 @@
   "gallery.lightbox.toolbar.actualTitle": "Actual pixels",
   "gallery.lightbox.toolbar.backTitle": "Back to gallery",
   "gallery.lightbox.toolbar.closeTitle": "Close",
+  "gallery.lightbox.toolbar.compareEnterTitle": "Compare side by side",
+  "gallery.lightbox.toolbar.compareExitTitle": "Exit compare mode",
+  "gallery.lightbox.toolbar.compareSwapTitle": "Swap left and right",
+  "gallery.lightbox.toolbar.compareSyncOffTitle": "Sync zoom & pan",
+  "gallery.lightbox.toolbar.compareSyncOnTitle": "Sync zoom & pan (hold Alt while dragging to align individually)",
   "gallery.lightbox.toolbar.detailsTitle": "View details",
   "gallery.lightbox.toolbar.exitImmersiveTitle": "Exit immersive mode",
   "gallery.lightbox.toolbar.filmstripHideTitle": "Hide filmstrip",

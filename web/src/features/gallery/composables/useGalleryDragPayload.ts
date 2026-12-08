@@ -1,10 +1,15 @@
+import { ref } from 'vue'
 import { useGalleryStore } from '../store'
 
 const GALLERY_ASSET_DRAG_MIME = 'application/x-spinningmomo-gallery-asset-ids'
+const GALLERY_COMPARE_ASSET_DRAG_MIME = 'application/x-spinningmomo-compare-asset-id'
 const DRAG_PREVIEW_MAX_EDGE = 128
 const DRAG_PREVIEW_RADIUS = 4
 // drag image 必须挂在真实 DOM 上；这里保存当前临时节点，便于 dragend 清理。
 let activeDragPreview: HTMLElement | null = null
+
+// 对比底片拖拽的轻量状态：辅助 WebView2/Chromium 在 dragover/dragend 阶段同步高亮与复位。
+export const draggingCompareAssetId = ref<number | null>(null)
 
 function parseAssetIds(raw: string): number[] {
   if (!raw) {
@@ -159,6 +164,66 @@ export function hasGalleryAssetDragIds(event: DragEvent): boolean {
   return types.includes(GALLERY_ASSET_DRAG_MIME)
 }
 
+export function hasCompareAssetDrag(event: DragEvent): boolean {
+  if (draggingCompareAssetId.value !== null) {
+    return true
+  }
+  const types = Array.from(event.dataTransfer?.types ?? [])
+  return types.includes(GALLERY_COMPARE_ASSET_DRAG_MIME)
+}
+
+export function readCompareAssetDragId(event: DragEvent): number | null {
+  if (draggingCompareAssetId.value !== null) {
+    return draggingCompareAssetId.value
+  }
+  const raw =
+    event.dataTransfer?.getData(GALLERY_COMPARE_ASSET_DRAG_MIME) ||
+    event.dataTransfer?.getData('text/plain')
+  if (!raw) {
+    return null
+  }
+  const parsed = Number.parseInt(raw.trim(), 10)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+export function endCompareAssetDrag() {
+  draggingCompareAssetId.value = null
+  cleanupDragPreview()
+}
+
+function attachDragPreview(event: DragEvent, selectedCount: number) {
+  const dataTransfer = event.dataTransfer
+  const currentTarget = event.currentTarget
+  if (!dataTransfer || !(currentTarget instanceof HTMLElement)) {
+    return
+  }
+
+  // 拖拽源优先定位缩略图容器，让预览在不同视图下表现更一致，且不带选中外框。
+  const previewSource =
+    (currentTarget.querySelector('[data-asset-thumbnail]') as HTMLElement | null) ?? currentTarget
+  cleanupDragPreview()
+  const preview = createDragPreview(previewSource, selectedCount)
+  // setDragImage 的 x/y 是“光标热点”坐标：x 越大预览越往左，所以这里用负值让徽标往右。
+  const isListRowDrag = !!currentTarget.closest('[data-asset-list-row]')
+  dataTransfer.setDragImage(preview, isListRowDrag ? -12 : -1, -1)
+  window.addEventListener('dragend', cleanupDragPreview, { once: true })
+}
+
+export function prepareCompareAssetDrag(event: DragEvent, assetId: number) {
+  const dataTransfer = event.dataTransfer
+  if (!dataTransfer) {
+    return
+  }
+
+  draggingCompareAssetId.value = assetId
+  // 独立对比 MIME + text/plain 双写：既保持 WebView2 稳定，又避免划过侧边栏误触发移动/打标签。
+  dataTransfer.effectAllowed = 'move'
+  dataTransfer.setData(GALLERY_COMPARE_ASSET_DRAG_MIME, String(assetId))
+  dataTransfer.setData('text/plain', String(assetId))
+  attachDragPreview(event, 1)
+  window.addEventListener('dragend', endCompareAssetDrag, { once: true })
+}
+
 export function useGalleryDragPayload() {
   const store = useGalleryStore()
 
@@ -183,20 +248,7 @@ export function useGalleryDragPayload() {
     dataTransfer.effectAllowed = 'move'
     dataTransfer.setData(GALLERY_ASSET_DRAG_MIME, serialized)
     dataTransfer.setData('text/plain', assetIds.join(','))
-
-    // 拖拽源优先定位缩略图容器，让预览在不同视图下表现更一致。
-    const currentTarget = event.currentTarget
-    if (currentTarget instanceof HTMLElement) {
-      const previewSource =
-        (currentTarget.querySelector('[data-asset-thumbnail]') as HTMLElement | null) ??
-        currentTarget
-      cleanupDragPreview()
-      const preview = createDragPreview(previewSource, assetIds.length)
-      // setDragImage 的 x/y 是“光标热点”坐标：x 越大预览越往左，所以这里用负值让徽标往右。
-      const isListRowDrag = !!currentTarget.closest('[data-asset-list-row]')
-      dataTransfer.setDragImage(preview, isListRowDrag ? -12 : -1, -1)
-      window.addEventListener('dragend', cleanupDragPreview, { once: true })
-    }
+    attachDragPreview(event, assetIds.length)
 
     return assetIds
   }

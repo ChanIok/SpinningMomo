@@ -95,6 +95,7 @@ const DEFAULT_MAX_TEXTURE_SIZE = 4096
 
 export interface LightboxWebglSurface {
   attachCanvas: (canvas: HTMLCanvasElement | null) => void
+  getCanvas: () => HTMLCanvasElement | null
   hasCanvas: () => boolean
   setSlotProvider: (provider: (() => WebglRenderSlot[]) | null) => void
   isAvailable: () => boolean
@@ -682,6 +683,7 @@ export function createLightboxWebglSurface(
 
   return {
     attachCanvas,
+    getCanvas: () => canvas,
     hasCanvas: () => canvas !== null,
     setSlotProvider(provider) {
       slotProvider = provider

@@ -5,12 +5,16 @@ import { useGalleryStore } from '../../store'
 import { useButtonActivation } from '../../composables/useButtonActivation'
 import { cn } from '@/lib/utils'
 import {
+  ArrowLeftRight,
   ChevronLeft,
+  Columns2,
   Flag,
   Film,
+  Link2,
   RotateCw,
   Minimize,
   Maximize,
+  Unlink2,
   ZoomOut,
   ZoomIn,
   Info,
@@ -26,6 +30,7 @@ const ACTUAL_SIZE_EPSILON = 0.001
 const props = defineProps<{
   compressed?: boolean
   detailsOpen: boolean
+  canCompare?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -35,6 +40,9 @@ const emit = defineEmits<{
   zoomIn: []
   zoomOut: []
   rotate: [deltaDegrees: number]
+  toggleCompare: []
+  toggleCompareSync: []
+  swapCompare: []
   toggleFilmstrip: []
   toggleImmersive: []
   toggleDetails: []
@@ -43,6 +51,19 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const store = useGalleryStore()
 const activation = useButtonActivation()
+
+const isCompareMode = computed(() => store.lightbox.mode === 'compare')
+const compareState = computed(() => store.lightbox.compare)
+const activeComparePane = computed(() => compareState.value[compareState.value.activeSide])
+const compareSyncViewport = computed(() => compareState.value.syncViewport)
+const compareLeftLabel = computed(() => {
+  const leftIdx = compareState.value.left.index
+  return leftIdx !== undefined ? `#${leftIdx + 1}` : '-'
+})
+const compareRightLabel = computed(() => {
+  const rightIdx = compareState.value.right.index
+  return rightIdx !== undefined ? `#${rightIdx + 1}` : '-'
+})
 
 const currentIndex = computed(() => store.selection.activeIndex ?? 0)
 const totalCount = computed(() => store.totalCount)
@@ -57,15 +78,20 @@ const currentAsset = computed(() => {
 
   return store.getAssetAt(currentIndex)
 })
-// 视频使用原生 controls，不适用灯箱图片的适屏/缩放语义。
-const supportsZoom = computed(() => currentAsset.value?.type !== 'video')
+// 视频使用原生 controls，不适用灯箱图片的适屏/缩放语义；对比模式仅承载静态图。
+const supportsZoom = computed(() => isCompareMode.value || currentAsset.value?.type !== 'video')
 const supportsRotate = computed(
-  () => currentAsset.value !== null && currentAsset.value.type !== 'video'
+  () => isCompareMode.value || (currentAsset.value !== null && currentAsset.value.type !== 'video')
 )
-const isFitMode = computed(() => store.lightbox.fitMode === 'contain')
+const activeFitMode = computed(() =>
+  isCompareMode.value ? activeComparePane.value.fitMode : store.lightbox.fitMode
+)
+const activeZoom = computed(() =>
+  isCompareMode.value ? activeComparePane.value.zoom : store.lightbox.zoom
+)
+const isFitMode = computed(() => activeFitMode.value === 'contain')
 const isActualSize = computed(
-  () =>
-    store.lightbox.fitMode === 'actual' && Math.abs(store.lightbox.zoom - 1) <= ACTUAL_SIZE_EPSILON
+  () => activeFitMode.value === 'actual' && Math.abs(activeZoom.value - 1) <= ACTUAL_SIZE_EPSILON
 )
 const toolbarBackgroundClass = computed(() => {
   if (isImmersive.value) {
@@ -82,7 +108,7 @@ const toolbarBackgroundClass = computed(() => {
   return 'h-12 bg-transparent'
 })
 const lightboxMode = computed(() => {
-  if (currentAsset.value?.type === 'video') {
+  if (!isCompareMode.value && currentAsset.value?.type === 'video') {
     return t('gallery.toolbar.filter.type.video')
   }
 
@@ -90,7 +116,7 @@ const lightboxMode = computed(() => {
     return t('gallery.lightbox.toolbar.fit')
   }
 
-  return `${Math.round(store.lightbox.zoom * 100)}%`
+  return `${Math.round(activeZoom.value * 100)}%`
 })
 
 const hasReviewFilter = computed(
@@ -184,13 +210,35 @@ function handleToolbarContextMenu(event: MouseEvent) {
 
         <!-- 宽屏模式下保留计数与模式信息 -->
         <div v-if="!props.compressed" class="flex min-w-0 items-center gap-3">
-          <span class="shrink-0 text-xs font-medium"
-            >{{ currentIndex + 1 }} / {{ totalCount }}</span
-          >
+          <span v-if="isCompareMode" class="flex shrink-0 items-center gap-1.5 text-xs">
+            <span
+              :class="
+                compareState.activeSide === 'left'
+                  ? 'font-semibold text-primary'
+                  : 'font-medium text-muted-foreground'
+              "
+            >
+              {{ compareLeftLabel }}
+            </span>
+            <span class="text-muted-foreground/50">|</span>
+            <span
+              :class="
+                compareState.activeSide === 'right'
+                  ? 'font-semibold text-primary'
+                  : 'font-medium text-muted-foreground'
+              "
+            >
+              {{ compareRightLabel }}
+            </span>
+            <span class="font-medium text-muted-foreground">/ {{ totalCount }}</span>
+          </span>
+          <span v-else class="shrink-0 text-xs font-medium">{{
+            `${currentIndex + 1} / ${totalCount}`
+          }}</span>
           <span class="hidden truncate text-xs text-muted-foreground @min-[600px]:inline">{{
             lightboxMode
           }}</span>
-          <span v-if="selectedCount > 0" class="shrink-0 text-xs text-primary">
+          <span v-if="!isCompareMode && selectedCount > 0" class="shrink-0 text-xs text-primary">
             {{ t('gallery.lightbox.toolbar.selected') }} {{ selectedCount }}
           </span>
         </div>
@@ -392,6 +440,105 @@ function handleToolbarContextMenu(event: MouseEvent) {
               <span class="text-[10px] opacity-60">+</span>
               <Kbd>Click</Kbd>
             </KbdGroup>
+          </TooltipContent>
+        </Tooltip>
+
+        <!-- 双图对比专属控制：同步缩放平移与左右互换 -->
+        <template v-if="isCompareMode">
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button
+                :variant="toolbarVariant"
+                size="icon-sm"
+                class="hidden @min-[420px]:inline-flex"
+                :class="cn(toolbarButtonClass, compareSyncViewport && toggleActiveClass)"
+                :aria-label="
+                  compareSyncViewport
+                    ? t('gallery.lightbox.toolbar.compareSyncOnTitle')
+                    : t('gallery.lightbox.toolbar.compareSyncOffTitle')
+                "
+                :aria-pressed="compareSyncViewport"
+                @pointerdown="activation.onPointerDown"
+                @pointermove="activation.onPointerMove"
+                @pointerup="activation.onPointerUp($event, () => emit('toggleCompareSync'))"
+                @pointercancel="activation.onPointerCancel"
+                @click="activation.onClick($event, () => emit('toggleCompareSync'))"
+              >
+                <Link2 v-if="compareSyncViewport" class="size-4" :stroke-width="1.5" />
+                <Unlink2 v-else class="size-4" :stroke-width="1.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              {{
+                compareSyncViewport
+                  ? t('gallery.lightbox.toolbar.compareSyncOnTitle')
+                  : t('gallery.lightbox.toolbar.compareSyncOffTitle')
+              }}
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button
+                :variant="toolbarVariant"
+                size="icon-sm"
+                class="hidden @min-[420px]:inline-flex"
+                :class="toolbarButtonClass"
+                :aria-label="t('gallery.lightbox.toolbar.compareSwapTitle')"
+                @pointerdown="activation.onPointerDown"
+                @pointermove="activation.onPointerMove"
+                @pointerup="activation.onPointerUp($event, () => emit('swapCompare'))"
+                @pointercancel="activation.onPointerCancel"
+                @click="activation.onClick($event, () => emit('swapCompare'))"
+              >
+                <ArrowLeftRight class="size-4" :stroke-width="1.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" class="flex items-center gap-2">
+              <span>{{ t('gallery.lightbox.toolbar.compareSwapTitle') }}</span>
+              <Kbd>S</Kbd>
+            </TooltipContent>
+          </Tooltip>
+        </template>
+
+        <!-- 双图对比模式开关：仅宽屏可用 -->
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <Button
+              :variant="toolbarVariant"
+              size="icon-sm"
+              :disabled="!isCompareMode && !props.canCompare"
+              :aria-label="
+                isCompareMode
+                  ? t('gallery.lightbox.toolbar.compareExitTitle')
+                  : t('gallery.lightbox.toolbar.compareEnterTitle')
+              "
+              :aria-pressed="isCompareMode"
+              :class="
+                cn(
+                  toolbarButtonClass,
+                  !isCompareMode && !props.canCompare && 'cursor-not-allowed',
+                  isCompareMode && toggleActiveClass
+                )
+              "
+              @pointerdown="activation.onPointerDown"
+              @pointermove="activation.onPointerMove"
+              @pointerup="activation.onPointerUp($event, () => emit('toggleCompare'))"
+              @pointercancel="activation.onPointerCancel"
+              @click="activation.onClick($event, () => emit('toggleCompare'))"
+            >
+              <Columns2 class="size-4" :stroke-width="1.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" class="flex items-center gap-2">
+            <span>
+              {{
+                isCompareMode
+                  ? t('gallery.lightbox.toolbar.compareExitTitle')
+                  : t('gallery.lightbox.toolbar.compareEnterTitle')
+              }}
+            </span>
+            <Kbd>C</Kbd>
           </TooltipContent>
         </Tooltip>
 

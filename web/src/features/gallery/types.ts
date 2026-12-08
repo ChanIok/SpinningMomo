@@ -189,6 +189,24 @@ export interface SelectionState {
   activeAssetId?: number
 }
 
+export type LightboxViewMode = 'single' | 'compare'
+export type LightboxCompareSide = 'left' | 'right'
+
+export interface LightboxComparePaneState {
+  assetId?: number
+  index?: number
+  zoom: number
+  fitMode: 'contain' | 'actual'
+  rotationDegrees: number
+}
+
+export interface LightboxCompareState {
+  activeSide: LightboxCompareSide
+  syncViewport: boolean
+  left: LightboxComparePaneState
+  right: LightboxComparePaneState
+}
+
 // Lightbox状态
 export interface LightboxState {
   isOpen: boolean
@@ -196,6 +214,8 @@ export interface LightboxState {
   isClosing: boolean
   /** 记录本次灯箱由哪种输入打开，用于保持触摸操作入口的一致性 */
   inputType: GalleryInputType
+  /** 暗房查看模式：单图浏览或桌面端双图精比 */
+  mode: LightboxViewMode
   /** 沉浸模式：仅当前应用内容区内 Teleport + 固定层铺满视口，不调用系统/浏览器全屏 */
   isImmersive: boolean
   /** 暗房 chrome 显隐：触摸点按或桌面边缘唤出的临时界面状态，不改变沉浸模式 */
@@ -205,6 +225,7 @@ export interface LightboxState {
   zoom: number
   fitMode: 'contain' | 'cover' | 'actual'
   rotationDegrees: number
+  compare: LightboxCompareState
 }
 
 // 侧边栏状态
