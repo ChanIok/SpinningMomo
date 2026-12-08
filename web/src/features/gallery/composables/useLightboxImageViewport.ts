@@ -3,7 +3,7 @@ import { useElementSize } from '@vueuse/core'
 import { LIGHTBOX_MAX_ZOOM, LIGHTBOX_MIN_ZOOM } from '../constants'
 import { isGalleryTouchInput, normalizeGalleryInputType } from '../input'
 import type { Asset, LightboxState } from '../types'
-import { waitForLightboxImageReady, waitForLightboxPaint } from './useLightboxImageLoading'
+import { waitForLightboxImageReady, waitForLightboxPaint } from './lightboxDom'
 import { computeLightboxFitScale } from './lightboxFit'
 
 const ZOOM_STEP = 1.1
@@ -66,16 +66,15 @@ interface UseLightboxImageViewportOptions {
   viewportRef: Ref<HTMLElement | null>
   stageRef: Ref<HTMLElement | null>
   restoreThumbnailRef: Ref<HTMLImageElement | null>
-  waitForContentReady: () => Promise<boolean>
   waitForContentPainted: () => Promise<boolean>
   displayAsset: Readonly<Ref<Asset | null>>
   imageError: Readonly<Ref<boolean>>
   fitMode: Readonly<Ref<LightboxState['fitMode']>>
   actualZoom: Readonly<Ref<number>>
   rotationDegrees: Readonly<Ref<number>>
-  originalLoaded: Ref<boolean>
-  thumbnailCoverVisible: Ref<boolean>
-  thumbnailOpacityTransition: Ref<boolean>
+  originalLoaded: Readonly<Ref<boolean>>
+  thumbnailCoverVisible: Readonly<Ref<boolean>>
+  thumbnailOpacityTransition: Readonly<Ref<boolean>>
   lightbox: {
     showFitMode: () => void
     setActualZoom: (zoom: number) => void
@@ -93,7 +92,6 @@ export function useLightboxImageViewport(options: UseLightboxImageViewportOption
     viewportRef,
     stageRef,
     restoreThumbnailRef,
-    waitForContentReady,
     waitForContentPainted,
     displayAsset,
     imageError,
@@ -935,7 +933,6 @@ export function useLightboxImageViewport(options: UseLightboxImageViewportOption
 
     touchZoomTransition = 'preparing'
     // 准备代理期间保留原图，不能在代理仍透明或等待解码时隐藏底层。
-    thumbnailOpacityTransition.value = false
     restoreThumbnailActive.value = true
     await nextTick()
     if (animationToken !== touchZoomAnimationToken) return
@@ -1027,32 +1024,11 @@ export function useLightboxImageViewport(options: UseLightboxImageViewportOption
         syncViewportPosition()
       }
 
-      // 先判断真实内容是否已经可以接管画面。
-      const originalReady = await waitForContentReady()
+      // 等待底层按新布局完成一次真实绘制后再解除代理遮挡，手势层不越权改写加载状态。
+      await waitForContentPainted()
       if (animationToken !== touchZoomAnimationToken) return
 
-      // 在代理层仍然遮挡时提交最终内容状态，避免旧 canvas buffer 暴露。
-      originalLoaded.value = originalReady
-      thumbnailCoverVisible.value = !originalReady
-      thumbnailOpacityTransition.value = false
-      await nextTick()
-      if (animationToken !== touchZoomAnimationToken) return
-
-      let contentPainted = false
-      if (originalReady) {
-        // tiled renderer 必须完成新布局的一次真实绘制，普通 img 只需等待可见帧。
-        contentPainted = await waitForContentPainted()
-        if (animationToken !== touchZoomAnimationToken) return
-      }
-      if (originalReady && !contentPainted) {
-        // 内容绘制失败时继续显示缩略图，不能把旧 canvas 暴露给用户。
-        originalLoaded.value = false
-        thumbnailCoverVisible.value = true
-        await nextTick()
-        if (animationToken !== touchZoomAnimationToken) return
-      }
-
-      // 只有内容已经绘制或已切回缩略图托底后，才解除代理遮挡。
+      // 只有内容已经完成新布局绘制后，才解除代理遮挡。
       restoreContentHidden.value = false
       await nextTick()
       if (animationToken !== touchZoomAnimationToken) return
@@ -1361,6 +1337,7 @@ export function useLightboxImageViewport(options: UseLightboxImageViewportOption
     viewportWidth: width,
     viewportHeight: height,
     fitScale,
+    displayScale,
     isPannable,
     canvasStyle,
     stageStyle,

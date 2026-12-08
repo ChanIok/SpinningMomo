@@ -1,7 +1,16 @@
 /// <reference lib="webworker" />
 
-interface StartTileStreamMessage {
-  type: 'start'
+interface DecodeFitMessage {
+  type: 'fit'
+  id: number
+  url: string
+  targetWidth: number
+  targetHeight: number
+  maxEdge: number
+}
+
+interface StreamFullTilesMessage {
+  type: 'full_tiles'
   id: number
   url: string
   maxTileEdge: number
@@ -13,14 +22,22 @@ interface AckTileMessage {
   id: number
 }
 
-interface CancelTileStreamMessage {
+interface CancelMessage {
   type: 'cancel'
   id: number
 }
 
-type LightboxTileWorkerMessage = StartTileStreamMessage | AckTileMessage | CancelTileStreamMessage
+type LightboxTileWorkerMessage =
+  DecodeFitMessage | StreamFullTilesMessage | AckTileMessage | CancelMessage
 
 type LightboxTileWorkerResponse =
+  | {
+      type: 'fit_done'
+      id: number
+      width: number
+      height: number
+      bitmap: ImageBitmap
+    }
   | {
       type: 'meta'
       id: number
@@ -41,6 +58,10 @@ type LightboxTileWorkerResponse =
       id: number
     }
   | {
+      type: 'cancelled'
+      id: number
+    }
+  | {
       type: 'error'
       id: number
       error: string
@@ -58,12 +79,10 @@ let activeController: AbortController | null = null
 let availableCredits = 0
 let pendingCreditWaiter: (() => void) | null = null
 
-// 判断消息是否仍属于当前流，旧流的异步结果一律丢弃。
 function isActive(id: number): boolean {
   return id === activeId
 }
 
-// 消费一个在途配额；配额用尽时暂停切片，直到主线程上传完一块并回传 ack。
 function acquireTileCredit(id: number): Promise<boolean> {
   if (!isActive(id)) return Promise.resolve(false)
   if (availableCredits > 0) {
@@ -83,7 +102,7 @@ function acquireTileCredit(id: number): Promise<boolean> {
   })
 }
 
-// 按最大单边长度计算均匀网格，避免出现极窄边角块，同时将 8K 图稳定均分为 6 块。
+// 按最大单边长度计算均匀网格，避免极窄边角块；8K 会稳定均分为 3×2（6 块）。
 function computeUniformTileRects(width: number, height: number, maxTileEdge: number): TileRect[] {
   const safeMaxEdge = Math.max(1, maxTileEdge)
   const cols = Math.max(1, Math.ceil(width / safeMaxEdge))
@@ -109,33 +128,118 @@ function computeUniformTileRects(width: number, height: number, maxTileEdge: num
   return rects
 }
 
-// 下载原图并在 Worker 内完成带 EXIF 方向的 bitmap 解码。
-async function loadSourceBitmap(url: string, signal: AbortSignal): Promise<ImageBitmap> {
+async function fetchImageBlob(url: string, signal: AbortSignal): Promise<Blob> {
   const response = await fetch(url, { signal })
   if (!response.ok) {
     throw new Error(`Failed to fetch image: ${response.status}`)
   }
-
-  const blob = await response.blob()
-  return createImageBitmap(blob, { imageOrientation: 'from-image' })
+  return response.blob()
 }
 
-// 按均匀网格流式切出 ImageBitmap，并用有界配额控制队列深度与内存峰值。
-async function streamTiles(message: StartTileStreamMessage) {
+// 若部分移动浏览器忽略了 createImageBitmap 的 resizeWidth，兜底用 OffscreenCanvas 压回目标尺寸。
+function downscaleIfOversized(bitmap: ImageBitmap, maxEdge: number): ImageBitmap {
+  const longEdge = Math.max(bitmap.width, bitmap.height)
+  if (maxEdge <= 0 || longEdge <= maxEdge * 1.05 || typeof OffscreenCanvas === 'undefined') {
+    return bitmap
+  }
+
+  const scale = maxEdge / longEdge
+  const outWidth = Math.max(1, Math.round(bitmap.width * scale))
+  const outHeight = Math.max(1, Math.round(bitmap.height * scale))
+  const canvas = new OffscreenCanvas(outWidth, outHeight)
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return bitmap
+
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(bitmap, 0, 0, outWidth, outHeight)
+  bitmap.close()
+  return canvas.transferToImageBitmap()
+}
+
+// L1 原子任务：将原图解码并按高质量缩至视口目标尺寸，产出单张可转移 ImageBitmap。
+async function runFitTask(message: DecodeFitMessage) {
+  const controller = new AbortController()
+  activeController = controller
+  activeId = message.id
+  let finishedNormally = false
+
+  try {
+    if (!isActive(message.id)) return
+    const blob = await fetchImageBlob(message.url, controller.signal)
+    if (!isActive(message.id)) return
+
+    const hasExplicitTarget = message.targetWidth > 0 && message.targetHeight > 0
+    const rawBitmap = hasExplicitTarget
+      ? await createImageBitmap(blob, {
+          imageOrientation: 'from-image',
+          resizeWidth: message.targetWidth,
+          resizeHeight: message.targetHeight,
+          resizeQuality: 'high',
+        })
+      : await createImageBitmap(blob, { imageOrientation: 'from-image' })
+
+    if (!isActive(message.id)) {
+      rawBitmap.close()
+      return
+    }
+
+    const finalBitmap = downscaleIfOversized(rawBitmap, message.maxEdge)
+    if (!isActive(message.id)) {
+      finalBitmap.close()
+      return
+    }
+
+    finishedNormally = true
+    self.postMessage(
+      {
+        type: 'fit_done',
+        id: message.id,
+        width: finalBitmap.width,
+        height: finalBitmap.height,
+        bitmap: finalBitmap,
+      } satisfies LightboxTileWorkerResponse,
+      [finalBitmap]
+    )
+  } catch (error) {
+    if (isActive(message.id)) {
+      finishedNormally = true
+      self.postMessage({
+        type: 'error',
+        id: message.id,
+        error: error instanceof Error ? error.message : String(error),
+      } satisfies LightboxTileWorkerResponse)
+    }
+  } finally {
+    if (activeController === controller) activeController = null
+    if (isActive(message.id)) activeId = 0
+    // 只有真正退出解码/释放临时内存后才回报 cancelled，让调用方安全归还真实解码槽。
+    if (!finishedNormally) {
+      self.postMessage({ type: 'cancelled', id: message.id } satisfies LightboxTileWorkerResponse)
+    }
+  }
+}
+
+// L2 原子任务：整图解码后按均匀网格与 credit 配额流式切出全分辨率瓦片。
+async function runFullTilesTask(message: StreamFullTilesMessage) {
   const controller = new AbortController()
   activeController = controller
   activeId = message.id
   availableCredits = Math.max(1, message.initialCredits)
   pendingCreditWaiter = null
+  let finishedNormally = false
 
   try {
     if (!isActive(message.id)) return
-    const sourceBitmap = await loadSourceBitmap(message.url, controller.signal)
+    const blob = await fetchImageBlob(message.url, controller.signal)
+    if (!isActive(message.id)) return
+
+    const sourceBitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' })
     try {
-      // 解码后的尺寸是切片坐标的唯一来源，避免元数据与 EXIF 方向不一致。
+      if (!isActive(message.id)) return
+
       const width = sourceBitmap.width
       const height = sourceBitmap.height
-      // 先回报真实尺寸，让主线程决定是否接受 tiled 路径。
       self.postMessage({
         type: 'meta',
         id: message.id,
@@ -175,14 +279,15 @@ async function streamTiles(message: StartTileStreamMessage) {
       }
 
       if (isActive(message.id)) {
+        finishedNormally = true
         self.postMessage({ type: 'complete', id: message.id } satisfies LightboxTileWorkerResponse)
       }
     } finally {
-      // 整图 bitmap 只服务当前上传流；流结束后立即释放 Worker 内存。
       sourceBitmap.close()
     }
   } catch (error) {
     if (isActive(message.id)) {
+      finishedNormally = true
       self.postMessage({
         type: 'error',
         id: message.id,
@@ -196,11 +301,13 @@ async function streamTiles(message: StartTileStreamMessage) {
       availableCredits = 0
       pendingCreditWaiter = null
     }
+    if (!finishedNormally) {
+      self.postMessage({ type: 'cancelled', id: message.id } satisfies LightboxTileWorkerResponse)
+    }
   }
 }
 
-// 中止当前 fetch 和配额等待，让正在运行的流尽快退出。
-function cancel(id: number) {
+function cancelActive(id: number) {
   if (!isActive(id)) return
   activeId = 0
   availableCredits = 0
@@ -215,13 +322,11 @@ self.addEventListener('message', (event: MessageEvent<LightboxTileWorkerMessage>
   const message = event.data
 
   if (message.type === 'cancel') {
-    // 取消请求只影响对应的活动流。
-    cancel(message.id)
+    cancelActive(message.id)
     return
   }
 
   if (message.type === 'ack') {
-    // 主线程消耗完一块 tile 后返还一个配额，驱动 Worker 提前切下一块。
     if (isActive(message.id)) {
       availableCredits += 1
       if (pendingCreditWaiter) {
@@ -233,7 +338,11 @@ self.addEventListener('message', (event: MessageEvent<LightboxTileWorkerMessage>
     return
   }
 
-  // 新的 start 会替换旧流，避免两个原图同时占用 Worker。
-  cancel(activeId)
-  void streamTiles(message)
+  // 同一 Worker 实例一次只服务一个解码任务，由外层池按真实槽位调度。
+  if (message.type === 'fit') {
+    void runFitTask(message)
+    return
+  }
+
+  void runFullTilesTask(message)
 })

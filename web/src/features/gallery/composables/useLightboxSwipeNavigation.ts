@@ -200,9 +200,19 @@ export function useLightboxSwipeNavigation(options: UseLightboxSwipeNavigationOp
     })
   }
 
-  // 当前媒体页始终跟随轨道偏移；动画由 RAF 驱动，因此这里不依赖 CSS transition。
+  // 当前媒体页按自身索引对齐轨道坐标：activeIndex 切到目标页 B 后直接落在本页位置，归零只换原点不搬运画面。
+  const currentViewportOffset = computed(() => {
+    const currentBase = baseIndex.value
+    const activeIndex = store.selection.activeIndex
+    if (currentBase === null || activeIndex === undefined) {
+      return swipeOffset.value
+    }
+    return (activeIndex - currentBase) * Math.max(availableWidth.value, 1) + swipeOffset.value
+  })
+
+  // 当前媒体页始终跟随所属页坐标；动画由 RAF 驱动，因此这里不依赖 CSS transition。
   const swipeViewportStyle = computed(() => ({
-    transform: `translate3d(${swipeOffset.value}px, 0, 0)`,
+    transform: `translate3d(${currentViewportOffset.value}px, 0, 0)`,
     transition: 'none',
     willChange: swipePhase.value === 'idle' ? 'auto' : 'transform',
   }))
@@ -310,7 +320,7 @@ export function useLightboxSwipeNavigation(options: UseLightboxSwipeNavigationOp
     return isNavigableAsset(asset) ? asset : null
   }
 
-  // 并发准备一组相邻页面，并用 token 丢弃 Pager 已经重置后的旧异步结果。
+  // 并发准备一组相邻页面；单页就绪即写入 pageAssets，避免目标页 B 被未返回的下一分页 C 阻塞。
   async function loadPagesForIndexes(indexes: number[]) {
     const validIndexes = [
       ...new Set(indexes.map(getValidIndex).filter((index): index is number => index !== null)),
@@ -320,31 +330,20 @@ export function useLightboxSwipeNavigation(options: UseLightboxSwipeNavigationOp
     }
 
     const token = pageLoadToken
-    const loadedPages = await Promise.all(
+    await Promise.all(
       validIndexes.map(async (index) => {
         const asset = await loadAssetAtIndex(index)
-        return asset ? { index, asset } : null
+        // resetPagerToIndex 会递增 token，避免旧查询把页面写回新基准。
+        if (token !== pageLoadToken || !asset) {
+          return
+        }
+
+        const nextPages = new Map(pageAssets.value.map((page) => [page.index, page]))
+        nextPages.set(index, { index, asset })
+        pageAssets.value = [...nextPages.values()].sort((left, right) => left.index - right.index)
+        // 页面进入 Pager 后后台预热缩略图，不阻塞手势状态机。
+        void preloadThumbnailForAsset(asset)
       })
-    )
-
-    // resetPagerToIndex 会递增 token，避免旧查询把页面写回新基准。
-    if (token !== pageLoadToken) {
-      return
-    }
-
-    // 合并页面而不是覆盖，保证连续快扫时已经准备好的下一页仍然可用。
-    const nextPages = new Map(pageAssets.value.map((page) => [page.index, page]))
-    loadedPages.forEach((page) => {
-      if (page) {
-        nextPages.set(page.index, page)
-      }
-    })
-    pageAssets.value = [...nextPages.values()].sort((left, right) => left.index - right.index)
-    // 页面进入 Pager 后再后台预热缩略图，不阻塞手势状态机。
-    void Promise.all(
-      loadedPages
-        .filter((page): page is SwipePage => page !== null)
-        .map((page) => preloadThumbnailForAsset(page.asset))
     )
   }
 
@@ -1266,6 +1265,9 @@ export function useLightboxSwipeNavigation(options: UseLightboxSwipeNavigationOp
   })
 
   return {
+    baseIndex,
+    swipeOffset,
+    currentViewportOffset,
     swipePhase,
     multiTouchActive,
     swipePreviewPages,

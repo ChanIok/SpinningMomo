@@ -1,16 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useElementSize } from '@vueuse/core'
 import { galleryApi } from '../../api'
 import { useGalleryLightbox, useLightboxSwipeNavigation } from '../../composables'
 import type { LightboxVerticalGestureAction } from '../../composables/useLightboxSwipeNavigation'
 import { useGalleryStore } from '../../store'
 import { heroAnimating } from '../../composables/useHeroTransition'
-import {
-  useLightboxImageLoading,
-  type LightboxImageRequest,
-} from '../../composables/useLightboxImageLoading'
-import { getLightboxFitImageStyle } from '../../composables/lightboxFit'
+import { computeLightboxFitSize, getLightboxFitImageStyle } from '../../composables/lightboxFit'
+import type { WebglRenderSlot } from '../../composables/lightboxWebglSurface'
+import { useLightboxPhotoSession } from '../../composables/useLightboxPhotoSession'
 import type { Asset } from '../../types'
 import LightboxImage from './LightboxImage.vue'
 import LightboxVideo from './LightboxVideo.vue'
@@ -20,6 +18,7 @@ interface PanMoveResult {
 }
 
 interface LightboxImageExposed {
+  getCurrentWebglSlot: (canvasRect: DOMRect) => WebglRenderSlot | null
   showFitMode: () => void
   showActualSize: () => void
   animateTouchZoomAtPoint: (clientX: number, clientY: number) => Promise<void>
@@ -48,16 +47,18 @@ const props = defineProps<{
 }>()
 
 const store = useGalleryStore()
-const imageLoading = useLightboxImageLoading()
+const photoSession = useLightboxPhotoSession()
 const lightbox = useGalleryLightbox()
 const pagerRef = ref<HTMLElement | null>(null)
+const webglCanvasRef = ref<HTMLCanvasElement | null>(null)
 const imageRef = ref<LightboxImageExposed | null>(null)
 const videoRef = ref<LightboxVideoExposed | null>(null)
 const imagePannable = ref(false)
+const imageRestoreHidden = ref(false)
 const { width, height } = useElementSize(pagerRef)
 
 const emit = defineEmits<{
-  'preview-ready': [assetId: number, thumbnailReady: boolean, request?: LightboxImageRequest]
+  'preview-ready': [assetId: number, thumbnailReady: boolean]
   'touch-tap': [isDoubleTap: boolean]
   'vertical-gesture-move': [offsetY: number]
   'vertical-gesture-cancel': [offsetY: number]
@@ -147,6 +148,9 @@ function handleTouchTap(event: PointerEvent, _startTarget: EventTarget | null): 
 }
 
 const {
+  baseIndex,
+  swipeOffset,
+  currentViewportOffset,
   swipePhase,
   multiTouchActive,
   swipePreviewPages,
@@ -205,12 +209,11 @@ const {
 const pendingPreview = shallowRef<{
   assetId: number
   thumbnailReady: boolean
-  request?: LightboxImageRequest
 } | null>(null)
 
-function handleImagePreviewReady(request: LightboxImageRequest, thumbnailReady: boolean) {
-  pendingPreview.value = { assetId: request.asset.id, thumbnailReady, request }
-  completeNavigation(request.asset.id)
+function handleImageFrameReady(assetId: number, previewReady: boolean) {
+  pendingPreview.value = { assetId, thumbnailReady: previewReady }
+  completeNavigation(assetId)
 }
 
 // 视频继续沿用挂载通知，不改变播放器的加载流程。
@@ -229,12 +232,12 @@ watch(
       swipePhase.value !== 'idle' ||
       multiTouchActive.value ||
       pendingNavigationIndex.value !== null
-    )
+    ) {
       return
+    }
     pendingPreview.value = null
     if (preview.assetId !== currentAsset.value?.id) return
-    if (preview.request && preview.request !== imageLoading.currentRequest.value) return
-    emit('preview-ready', preview.assetId, preview.thumbnailReady, preview.request)
+    emit('preview-ready', preview.assetId, preview.thumbnailReady)
   },
   { flush: 'post' }
 )
@@ -242,6 +245,10 @@ watch(
 // 图片放大到需要拖拽时，Pager 先转发平移；水平边界转交由手势状态机继续处理。
 function handleImagePannableChange(pannable: boolean) {
   imagePannable.value = pannable
+}
+
+function handleRestoreHiddenChange(hidden: boolean) {
+  imageRestoreHidden.value = hidden
 }
 
 // 只吞掉手势本身产生的合成 click；settling 会一直持续到新图媒体就绪，不能再拿它封锁整段交互。
@@ -263,6 +270,128 @@ function getSwipePreviewImageStyle(asset: Asset) {
     asset.type === 'video' ? 'contain' : 'fill'
   )
 }
+
+// 只有当 WebGL 画布本帧确实画出了该邻页槽（或该资产已由当前正式槽画在同一位置）时才隐藏缩略图，避免缓存刚命中但画布未绘制时的空白闪烁。
+function isSwipePagePaintedInWebgl(asset: Asset): boolean {
+  const painted = photoSession.paintedSlotIds.value
+  if (painted.has(`page:${asset.id}`)) return true
+  const sel = photoSession.currentSelection.value
+  return Boolean(sel && sel.asset.id === asset.id && painted.has(`current:${sel.visitEpoch}`))
+}
+
+// 共享画布可见性只取决于全局 WebGL 可用态，当前单图降级时仅跳过当前槽，不遮挡已预热的邻页。
+const webglCanvasVisible = computed(
+  () => !heroAnimating.value && !imageRestoreHidden.value && photoSession.webglAvailable.value
+)
+
+// 收集本帧需要绘制的所有 WebGL 照片槽位：不拦截 heroAnimating，允许 Hero 飞入期间在隐藏画布中提前画好接手帧。
+function collectWebglSlots(): WebglRenderSlot[] {
+  if (!photoSession.webglAvailable.value) return []
+  const canvas = webglCanvasRef.value
+  if (!canvas) return []
+  const canvasRect = canvas.getBoundingClientRect()
+  if (canvasRect.width <= 0 || canvasRect.height <= 0) return []
+
+  const slots: WebglRenderSlot[] = []
+  const pageWidth = Math.max(width.value, 1)
+  const pageHeight = Math.max(height.value, 1)
+
+  const currentBaseIndex = baseIndex.value
+  const isTrackOffset =
+    swipePhase.value !== 'idle' || swipeOffset.value !== 0 || currentViewportOffset.value !== 0
+
+  const currentSlot = !isVideo.value
+    ? (imageRef.value?.getCurrentWebglSlot(canvasRect) ?? null)
+    : null
+  const currentDrawnAssetId = currentSlot
+    ? (photoSession.currentSelection.value?.asset.id ?? null)
+    : null
+
+  if (isTrackOffset && currentBaseIndex !== null) {
+    for (const page of swipePreviewPages.value) {
+      if (page.asset.type === 'video') continue
+      // 目标页已晋升为当前正式槽并有可用纹理时，由正式槽在同一页坐标负责绘制，避免重复绘制同一资产。
+      if (currentDrawnAssetId !== null && page.asset.id === currentDrawnAssetId) continue
+      const entry = photoSession.getRenderEntryForAsset(page.asset)
+      if (!entry) continue
+      const fitSize = computeLightboxFitSize(
+        pageWidth,
+        pageHeight,
+        entry.sourceWidth,
+        entry.sourceHeight
+      )
+      if (!fitSize) continue
+      const scale = fitSize.width / Math.max(entry.sourceWidth, 1)
+      const pageLeft = (page.index - currentBaseIndex) * pageWidth + swipeOffset.value
+      slots.push({
+        id: `page:${page.asset.id}`,
+        entry,
+        offsetX: pageLeft + (pageWidth - fitSize.width) / 2,
+        offsetY: (pageHeight - fitSize.height) / 2,
+        scale,
+        rotationDegrees: 0,
+        clipRect: { x: pageLeft, y: 0, width: pageWidth, height: pageHeight },
+      })
+    }
+  }
+
+  if (currentSlot) {
+    slots.push({
+      ...currentSlot,
+      clipRect: isTrackOffset
+        ? { x: currentViewportOffset.value, y: 0, width: pageWidth, height: pageHeight }
+        : undefined,
+    })
+  }
+
+  return slots
+}
+
+watch(
+  [width, height],
+  ([w, h]) => {
+    if (w > 0 && h > 0) {
+      photoSession.setViewportMetrics(w, h, window.devicePixelRatio || 1)
+      photoSession.requestRender()
+    }
+  },
+  { immediate: true }
+)
+
+watch([swipeOffset, currentViewportOffset, swipePhase, swipePreviewPages, isVideo], () => {
+  photoSession.requestRender()
+})
+
+// Hero 动画结束的同一同步回合里确保画布已按最新布局完成绘制，消除揭盖瞬间的空白闪烁。
+watch(
+  heroAnimating,
+  (animating) => {
+    if (!animating) {
+      photoSession.surface.renderNow()
+    }
+  },
+  { flush: 'sync' }
+)
+
+watch(
+  () => photoSession.cacheVersion.value,
+  () => {
+    // 只有当前存在滑页偏移时，邻图 L1 就绪才需要立即触发重绘；静止浏览时后台预热绝不引发无效重绘。
+    if (swipePhase.value !== 'idle' || swipeOffset.value !== 0) {
+      photoSession.requestRender()
+    }
+  }
+)
+
+onMounted(() => {
+  photoSession.surface.setSlotProvider(collectWebglSlots)
+  photoSession.surface.attachCanvas(webglCanvasRef.value)
+})
+
+onUnmounted(() => {
+  photoSession.surface.setSlotProvider(null)
+  photoSession.surface.attachCanvas(null)
+})
 
 // 对外保持原有灯箱工具栏的缩放接口，实际调用转发给图片渲染器。
 defineExpose({
@@ -292,7 +421,7 @@ defineExpose({
     @pointerup.capture="handleSwipePointerUp"
     @pointercancel.capture="handleSwipePointerCancel"
   >
-    <!-- 相邻页复用已解码原图；尚未准备好或视频页继续使用缩略图。 -->
+    <!-- 相邻页托底：保持缩略图挂载，仅当 WebGL 本帧确实已画出该页槽时才隐藏，杜绝缓存命中与首帧绘制之间的闪烁。 -->
     <div
       v-for="page in swipePreviewPages"
       :key="page.asset.id"
@@ -300,13 +429,13 @@ defineExpose({
       :style="page.style"
     >
       <img
-        :src="
-          imageLoading.getReadyOriginal(page.asset)?.src ??
-          galleryApi.getThumbnailUrl(page.asset.hash)
-        "
+        :src="galleryApi.getThumbnailUrl(page.asset.hash)"
         :alt="page.asset.name"
         class="max-w-none shrink-0 select-none"
-        :style="getSwipePreviewImageStyle(page.asset)"
+        :style="[
+          getSwipePreviewImageStyle(page.asset),
+          isSwipePagePaintedInWebgl(page.asset) ? { visibility: 'hidden' } : undefined,
+        ]"
         draggable="false"
       />
     </div>
@@ -319,8 +448,9 @@ defineExpose({
       <LightboxImage
         v-if="!isVideo"
         ref="imageRef"
-        @preview-ready="handleImagePreviewReady"
+        @frame-ready="handleImageFrameReady"
         @pannable-change="handleImagePannableChange"
+        @restore-hidden-change="handleRestoreHiddenChange"
       />
       <LightboxVideo
         v-else
@@ -329,5 +459,12 @@ defineExpose({
         @ready="handleVideoReady"
       />
     </div>
+
+    <!-- 全视口静止 WebGL2 画布：统一渲染桌面当前照片与移动端滑页中的相邻照片。 -->
+    <canvas
+      ref="webglCanvasRef"
+      class="pointer-events-none absolute inset-0 z-[15] h-full w-full"
+      :style="{ visibility: webglCanvasVisible ? 'visible' : 'hidden' }"
+    />
   </div>
 </template>

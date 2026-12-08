@@ -25,11 +25,11 @@ export const MIN_ORIGINAL_CARD_SHORT_EDGE_PX = 360
 export const LIGHTBOX_MIN_ZOOM = 0.05
 export const LIGHTBOX_MAX_ZOOM = 5
 
-/** 暗房原始像素超过 4K 时，改用分块上传，避免一次性提交大纹理。 */
-export const LIGHTBOX_TILE_THRESHOLD_PIXELS = 3840 * 2160
-
-/** 暗房原图分块的最大单边长度；实际按均匀网格切分，8K 会自动均分为 3×2（6 块，每块约 21 MB）。 */
+/** 暗房 L2 全分辨率分块的最大单边长度；8K 会自动均分为 3×2（6 块，每块约 21 MB）。 */
 export const LIGHTBOX_TILE_MAX_EDGE = 3072
 
 /** Worker 最多提前切好并排队的瓦片数，消除主线程与 Worker 互等空帧的同时控制内存峰值。 */
 export const LIGHTBOX_TILE_PREFETCH_CREDITS = 2
+
+/** 桌面端停留在当前照片超过该时长后，后台静默升级至 L2 全分辨率分片。 */
+export const LIGHTBOX_L2_DWELL_MS = 300

@@ -3,10 +3,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useEventListener, useThrottleFn } from '@vueuse/core'
 import { useGalleryAssetActions, useGalleryLightbox, useGallerySelection } from '../../composables'
 import type { LightboxVerticalGestureAction } from '../../composables/useLightboxSwipeNavigation'
-import {
-  provideLightboxImageLoading,
-  type LightboxImageRequest,
-} from '../../composables/useLightboxImageLoading'
+import { provideLightboxPhotoSession } from '../../composables/useLightboxPhotoSession'
 import {
   isEditableTarget,
   isSelectAllShortcut,
@@ -86,7 +83,7 @@ const firstFrameReady = ref(false)
 const store = useGalleryStore()
 const animationsEnabled = useAnimationsEnabled()
 const keyboardContext = useGalleryKeyboardContext()
-const imageLoading = provideLightboxImageLoading()
+provideLightboxPhotoSession()
 const lightbox = useGalleryLightbox()
 const gallerySelection = useGallerySelection()
 const overlayHistory = useGalleryOverlayHistory()
@@ -937,8 +934,6 @@ const heroOverlay = ref<{ thumbnailUrl: string } | null>(null)
 const heroOverlayRef = ref<HTMLImageElement | null>(null)
 const heroOverlayStyle = ref<Record<string, string>>({})
 let heroRafId: number | null = null
-let presentationFrame: number | null = null
-let pendingPresentation: { assetId: number; request?: LightboxImageRequest } | null = null
 
 const reverseHeroOverlay = ref<{ thumbnailUrl: string } | null>(null)
 const reverseHeroOverlayStyle = ref<Record<string, string>>({})
@@ -986,7 +981,6 @@ function startEnterHero(thumbnailReady: boolean) {
 function finishEnterHero() {
   heroOverlay.value = null
   endHeroAnimation()
-  void presentCurrentPreview()
 }
 
 function startExitReverseHero(fromRect: DOMRect, toRect: DOMRect, thumbnailUrl: string) {
@@ -1004,53 +998,23 @@ function onReverseHeroTransitionEnd() {
   reverseHeroOverlay.value = null
 }
 
-async function presentCurrentPreview() {
-  const preview = pendingPresentation
-  if (!preview || heroOverlay.value) return
-  if (presentationFrame !== null) cancelAnimationFrame(presentationFrame)
-  await nextTick()
-  if (pendingPresentation !== preview || !lightboxRootRef.value) return
-  // 可见性和 Pager 都已提交，给真实媒体层一个绘制机会，再允许新原图任务。
-  presentationFrame = requestAnimationFrame(() => {
-    presentationFrame = requestAnimationFrame(() => {
-      presentationFrame = null
-      if (
-        pendingPresentation !== preview ||
-        !lightboxRootRef.value ||
-        !store.lightbox.isOpen ||
-        store.lightbox.isClosing ||
-        preview.assetId !== currentAsset.value?.id
-      )
-        return
-      imageLoading.notifyPreviewPresented(preview.assetId, preview.request)
-    })
-  })
-}
-
-async function handlePreviewReady(
-  assetId: number,
-  thumbnailReady: boolean,
-  request?: LightboxImageRequest
-) {
+async function handlePreviewReady(assetId: number, thumbnailReady: boolean) {
   if (assetId !== currentAsset.value?.id) return
-  if (request && request !== imageLoading.currentRequest.value) return
-  const preview = { assetId, request }
-  pendingPresentation = preview
   await nextTick()
   if (
-    pendingPresentation !== preview ||
     !lightboxRootRef.value ||
     !store.lightbox.isOpen ||
-    store.lightbox.isClosing
-  )
+    store.lightbox.isClosing ||
+    assetId !== currentAsset.value?.id
+  ) {
     return
+  }
   if (!firstFrameReady.value) {
-    // 准备期间保留图库；缩略图可用后才显示暗房并启动入场。
+    // 准备期间保留图库；首帧可用后立即显示暗房并启动入场 Hero。
     firstFrameReady.value = true
     startEnterHero(thumbnailReady)
     emit('preview-visible')
   }
-  await presentCurrentPreview()
 }
 
 useEventListener(window, 'keydown', handleKeydown)
@@ -1062,8 +1026,6 @@ onUnmounted(() => {
   pendingExitGestureOffset = null
   clearVerticalGestureSurfaceStyles()
   endHeroAnimation()
-  pendingPresentation = null
-  if (presentationFrame !== null) cancelAnimationFrame(presentationFrame)
   if (heroRafId !== null) cancelAnimationFrame(heroRafId)
   if (reverseHeroRafId !== null) cancelAnimationFrame(reverseHeroRafId)
 })
