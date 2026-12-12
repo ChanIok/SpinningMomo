@@ -15,8 +15,8 @@ import {
 export type SettingsPageKey =
   | 'general'
   | 'hotkeys'
-  | 'capture'
   | 'windowScene'
+  | 'capture'
   | 'floatingWindow'
   | 'webAppearance'
   | 'adbMode'
@@ -42,14 +42,14 @@ export const SETTINGS_MENUS: SettingsMenuItem[] = [
     icon: Keyboard,
   },
   {
-    key: 'capture',
-    label: 'settings.layout.capture.title',
-    icon: Camera,
-  },
-  {
     key: 'windowScene',
     label: 'settings.layout.windowScene.title',
     icon: Monitor,
+  },
+  {
+    key: 'capture',
+    label: 'settings.layout.capture.title',
+    icon: Camera,
   },
   {
     key: 'floatingWindow',
