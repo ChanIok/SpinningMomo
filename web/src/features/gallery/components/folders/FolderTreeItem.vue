@@ -1,15 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import {
-  ChevronRight,
-  ClipboardPaste,
-  Cloud,
-  Folder,
-  FolderOpen,
-  FolderPlus,
-  Pen,
-  Trash2,
-} from '@lucide/vue'
+import { ChevronRight, ClipboardPaste, Cloud, Folder, FolderOpen, Trash2 } from '@lucide/vue'
 import { cn } from '@/lib/utils'
 import {
   ContextMenu,
@@ -298,8 +289,7 @@ function handleDrop(event: DragEvent) {
       </ContextMenuTrigger>
 
       <ContextMenuContent @close-auto-focus="handleContextMenuCloseAutoFocus">
-        <ContextMenuItem @click="startCreateChild">
-          <FolderPlus />
+        <ContextMenuItem inset @click="startCreateChild">
           {{ t('gallery.sidebar.folders.menu.create') }}
         </ContextMenuItem>
         <!-- LAN 页面保留图库管理菜单，但隐藏会触及宿主机剪贴板的入口。 -->
@@ -308,24 +298,26 @@ function handleDrop(event: DragEvent) {
           {{ t('gallery.sidebar.folders.menu.paste') }}
         </ContextMenuItem>
         <ContextMenuSeparator />
-        <ContextMenuItem @click="startRenameDisplayName">
-          <Pen />
+        <ContextMenuItem inset @click="startRenameDisplayName">
           {{ t('gallery.sidebar.folders.menu.renameDisplayName') }}
         </ContextMenuItem>
         <ContextMenuItem v-if="canUseLocalFileSystem" @click="handleOpenInExplorer">
           <FolderOpen />
           {{ t('gallery.sidebar.folders.menu.openInExplorer') }}
         </ContextMenuItem>
-        <ContextMenuItem v-if="canUseLocalFileSystem" inset @click="handleRescanFolder">
-          {{ t('gallery.sidebar.folders.menu.rescan') }}
-        </ContextMenuItem>
-        <ContextMenuItem
-          v-if="canUseLocalFileSystem && infinityNikkiEnabled"
-          inset
-          @click="handleExtractInfinityNikkiMetadata"
-        >
-          {{ t('gallery.sidebar.folders.menu.extractInfinityNikkiMetadata') }}
-        </ContextMenuItem>
+        <template v-if="canUseLocalFileSystem">
+          <ContextMenuSeparator />
+          <ContextMenuItem inset @click="handleRescanFolder">
+            {{ t('gallery.sidebar.folders.menu.rescan') }}
+          </ContextMenuItem>
+          <ContextMenuItem
+            v-if="infinityNikkiEnabled"
+            inset
+            @click="handleExtractInfinityNikkiMetadata"
+          >
+            {{ t('gallery.sidebar.folders.menu.extractInfinityNikkiMetadata') }}
+          </ContextMenuItem>
+        </template>
         <template v-if="isRootFolder && canUseLocalFileSystem">
           <ContextMenuSeparator />
           <ContextMenuItem variant="destructive" @click="requestRemoveWatch">

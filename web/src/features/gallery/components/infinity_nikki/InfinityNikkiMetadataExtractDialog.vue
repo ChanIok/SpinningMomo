@@ -118,11 +118,7 @@ async function handleSubmit() {
       <DialogHeader>
         <DialogTitle>{{ t('gallery.infinityNikki.extractDialog.title') }}</DialogTitle>
         <DialogDescription>
-          {{
-            t('gallery.infinityNikki.extractDialog.description', {
-              folderName,
-            })
-          }}
+          {{ t('gallery.infinityNikki.extractDialog.description') }}
         </DialogDescription>
       </DialogHeader>
 

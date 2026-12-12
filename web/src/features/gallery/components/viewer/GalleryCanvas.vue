@@ -678,11 +678,11 @@ defineExpose({ scrollToIndex, getCardRect, getTopVisibleAssetIndex })
                   />
                 </div>
 
-                <!-- 选中遮罩与内描边：位于媒体层之上，保留槽位 contain: strict 隔离且不被失败占位遮挡 -->
+                <!-- 选中内描边：位于媒体层之上，保留槽位 contain: strict 隔离且不被失败占位遮挡 -->
                 <div
                   v-if="cell.selected"
                   data-selection-mask
-                  class="pointer-events-none absolute inset-0 bg-black/20 inset-ring-primary"
+                  class="pointer-events-none absolute inset-0 inset-ring-primary"
                   :class="[cardCornerClass, isCompactWindow ? 'inset-ring-2' : 'inset-ring-4']"
                 />
 
