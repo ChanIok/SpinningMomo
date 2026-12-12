@@ -126,6 +126,11 @@ auto initialize_application(core::AppState& state) -> std::expected<void, std::s
       return std::unexpected("Failed to initialize settings: " + settings_result.error());
     }
 
+    // 固定资源必须先于任何 HTTP 请求或 WebView 导航就绪。
+    if (auto result = features::gallery::initialize(state); !result) {
+      return std::unexpected("Failed to initialize gallery: " + result.error());
+    }
+
     if (auto adb_mode_result = features::adb_mode::initialize(state); !adb_mode_result) {
       return std::unexpected("Failed to initialize ADB mode: " + adb_mode_result.error());
     }
@@ -220,9 +225,10 @@ auto initialize_application(core::AppState& state) -> std::expected<void, std::s
       extensions::infinity_nikki::map_service::register_from_settings(app_state);
       extensions::infinity_nikki::photo_service::register_from_settings(app_state);
     };
-    if (auto result = features::gallery::initialize(state, std::move(register_gallery_extensions));
+    if (auto result = features::gallery::start_background_tasks(
+            state, std::move(register_gallery_extensions));
         !result) {
-      return std::unexpected("Failed to initialize gallery: " + result.error());
+      return std::unexpected("Failed to start gallery background tasks: " + result.error());
     }
 
     Logger().info("==================================================");

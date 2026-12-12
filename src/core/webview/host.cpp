@@ -549,8 +549,7 @@ auto setup_virtual_host_mapping(ICoreWebView2* webview, core::webview::WebViewCo
 
 auto apply_registered_virtual_host_folder_mappings(core::AppState& state, ICoreWebView2* webview)
     -> HRESULT {
-  // 把“WebView 创建前就登记好的 root host 映射”重新应用到真实 WebView 实例上。
-  // 这样无论 root watch 先恢复还是 WebView 先创建，最终状态都能收敛一致。
+  // 每个新实例都要在首次导航前应用固定资源映射和已登记的动态映射。
   if (!webview) return E_FAIL;
 
   wil::com_ptr<ICoreWebView2_3> webview3;
@@ -573,14 +572,17 @@ auto apply_registered_virtual_host_folder_mappings(core::AppState& state, ICoreW
     state.webview->resources.applied_virtual_host_folder_mappings.clear();
   }
 
+  // 单个目录失败不应阻断其他映射，但不能把部分成功报告为全部就绪。
+  HRESULT first_failure = S_OK;
   for (const auto& [host_name, mapping] : mappings) {
     hr = webview3->SetVirtualHostNameToFolderMapping(
         host_name.c_str(), mapping.folder_path.c_str(),
         static_cast<COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND>(mapping.access_kind));
     if (FAILED(hr)) {
-      Logger().warn("Failed to restore virtual host mapping {} -> {}: {}",
-                    utils::string::ToUtf8(host_name), utils::string::ToUtf8(mapping.folder_path),
-                    hr);
+      if (SUCCEEDED(first_failure)) first_failure = hr;
+      Logger().error("Failed to restore virtual host mapping {} -> {}: {}",
+                     utils::string::ToUtf8(host_name), utils::string::ToUtf8(mapping.folder_path),
+                     hr);
       continue;
     }
 
@@ -593,7 +595,7 @@ auto apply_registered_virtual_host_folder_mappings(core::AppState& state, ICoreW
                   utils::string::ToUtf8(mapping.folder_path));
   }
 
-  return S_OK;
+  return first_failure;
 }
 
 auto apply_registered_document_created_scripts(core::AppState& state, ICoreWebView2* webview)
@@ -864,7 +866,7 @@ auto finalize_controller_initialization(core::AppState* state, ICoreWebView2Cont
   hr = core::webview::static_content::setup_resource_interception(*state, webview, environment,
                                                                   resources, webview_state.config);
   if (FAILED(hr)) {
-    Logger().warn("Resource interception setup failed, continuing without thumbnail support");
+    Logger().warn("WebView resource interception setup failed: {}", hr);
   }
 
   hr = apply_registered_document_created_scripts(*state, webview);

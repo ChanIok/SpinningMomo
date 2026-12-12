@@ -12,7 +12,6 @@
 #include "features/gallery/state.hpp"
 #include "utils/logger/logger.hpp"
 #include "utils/path/path.hpp"
-#include "utils/string/string.hpp"
 
 namespace features::gallery::static_resolver {
 
@@ -198,30 +197,18 @@ auto register_http_resolvers(core::AppState& state) -> void {
 
 // ============= WebView 资源解析器 =============
 
-auto register_webview_resolvers(core::AppState& state) -> void {
-  if (!state.webview) {
-    Logger().warn("WebView state not initialized, skipping resolver registration");
+auto register_thumbnail_host_mapping(core::AppState& state) -> void {
+  if (core::build_config::is_debug_build()) {
     return;
   }
 
-  if (!state.gallery || state.gallery->thumbnails_directory.empty()) {
-    Logger().warn("Thumbnails directory not initialized, skipping WebView thumbnail setup");
-    return;
-  }
-
-  if (!core::build_config::is_debug_build()) {
-    // Release WebView 直接把整个缩略图目录映射成独立 host。
-    // 这样 `<img src>` 会直接从文件夹读取，不再绕回 static.test 的动态拦截链路。
-    core::webview::register_virtual_host_folder_mapping(
-        state, state.webview->config.thumbnail_host_name,
-        state.gallery->thumbnails_directory.wstring(),
-        core::webview::VirtualHostResourceAccessKind::allow);
-
-    Logger().info("Registered WebView thumbnail host mapping: {} -> {}",
-                  utils::string::ToUtf8(state.webview->config.thumbnail_host_name),
-                  state.gallery->thumbnails_directory.string());
-  }
+  // 此时不需要 WebView 实例。宿主会在每次创建实例时、首次导航前应用映射。
+  core::webview::register_virtual_host_folder_mapping(
+      state, state.webview->config.thumbnail_host_name,
+      state.gallery->thumbnails_directory.wstring(),
+      core::webview::VirtualHostResourceAccessKind::allow);
 }
+
 // ============= 清理函数 =============
 
 auto unregister_all_resolvers(core::AppState& state) -> void {
@@ -229,7 +216,7 @@ auto unregister_all_resolvers(core::AppState& state) -> void {
   core::http_server::static_content::unregister_path_resolver(state,
                                                               "/static/assets/originals/by-root/");
 
-  if (state.webview) {
+  if (!core::build_config::is_debug_build() && state.webview) {
     core::webview::unregister_virtual_host_folder_mapping(
         state, state.webview->config.thumbnail_host_name);
   }

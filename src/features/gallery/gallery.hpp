@@ -7,9 +7,12 @@
 
 namespace features::gallery {
 
-// 初始化与清理
-auto initialize(core::AppState& app_state,
-                std::function<void(core::AppState&)> after_ready = nullptr)
+// 在 HTTP 开始监听和 WebView 首次导航前注册固定资源。
+auto initialize(core::AppState& app_state) -> std::expected<void, std::string>;
+
+// 后台恢复根目录与 watcher；注册恢复后、启动同步前接入扩展。
+auto start_background_tasks(core::AppState& app_state,
+                            std::function<void(core::AppState&)> after_ready = nullptr)
     -> std::expected<void, std::string>;
 auto cleanup(core::AppState& app_state,
              std::function<void(core::AppState&)> before_watchers_shutdown = nullptr) -> void;

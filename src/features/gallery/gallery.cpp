@@ -76,49 +76,24 @@ auto ensure_output_directory_media_source(core::AppState& app_state,
 
 // ============= 初始化和清理 =============
 
-// 准备 Gallery 运行资源：媒体运行时、缩略图目录、根可达性和静态映射。
-auto prepare_runtime_resources(core::AppState& app_state) -> std::expected<void, std::string> {
+// 浏览已有图库只需本地资源，不访问任何监控根。
+auto initialize(core::AppState& app_state) -> std::expected<void, std::string> {
   try {
-    Logger().info("Initializing gallery module...");
+    app_state.gallery->shutdown_requested.store(false, std::memory_order_release);
+    // 每次初始化创建新的停止源，保证本轮 Gallery 扫描拿到未停止的 token。
+    app_state.gallery->scan_stop_source = std::stop_source{};
 
-    // 供 utils::media::video_asset（SourceReader）使用；须在任意 analyze 之前成功。
-    if (FAILED(MFStartup(MF_VERSION))) {
-      return std::unexpected("Failed to initialize Media Foundation for gallery");
+    if (auto result = asset::thumbnail::ensure_thumbnails_directory_exists(app_state); !result) {
+      return std::unexpected(result.error());
     }
 
-    // 确保缩略图目录存在
-    auto ensure_dir_result = asset::thumbnail::ensure_thumbnails_directory_exists(app_state);
-    if (!ensure_dir_result) {
-      Logger().error("Failed to ensure thumbnails directory exists: {}", ensure_dir_result.error());
-      return std::unexpected("Failed to ensure thumbnails directory exists: " +
-                             ensure_dir_result.error());
-    }
-
-    if (auto availability_result = features::gallery::root_availability::initialize(app_state);
-        !availability_result) {
-      return std::unexpected("Failed to initialize gallery root availability: " +
-                             availability_result.error());
-    }
-
-    // 注册静态服务解析器
     static_resolver::register_http_resolvers(app_state);
-    static_resolver::register_webview_resolvers(app_state);
-
-    // 根据数据库里的根文件夹记录，确保 WebView 原图 host mappings 全部就绪。
-    if (auto mapping_result = folder::service::ensure_all_root_folder_webview_mappings(app_state);
-        !mapping_result) {
-      return std::unexpected("Failed to sync gallery root WebView mappings: " +
-                             mapping_result.error());
-    }
-
-    Logger().info("Gallery module initialized successfully");
-    Logger().info("Thumbnail directory set to: {}",
+    static_resolver::register_thumbnail_host_mapping(app_state);
+    Logger().info("Gallery static resources registered, thumbnail directory: {}",
                   app_state.gallery->thumbnails_directory.string());
     return {};
-
   } catch (const std::exception& e) {
-    return std::unexpected("Exception during asset module initialization: " +
-                           std::string(e.what()));
+    return std::unexpected("Failed to prepare gallery static resources: " + std::string(e.what()));
   }
 }
 
@@ -131,9 +106,22 @@ auto run_startup_task(core::AppState& app_state, std::function<void(core::AppSta
     // 归档只服务于上一次进程，正常传输完成后会立即删除；这里回收崩溃遗留物。
     features::gallery::download::cleanup_stale_files();
 
-    auto init_result = prepare_runtime_resources(app_state);
-    if (!init_result) {
-      Logger().warn("Gallery startup initialization failed: {}", init_result.error());
+    // watcher 恢复和缩略图对账都可能通过 SourceReader 分析视频。
+    const auto hr = MFStartup(MF_VERSION);
+    if (FAILED(hr)) {
+      Logger().error("Failed to initialize Media Foundation for gallery: {}", hr);
+      return;
+    }
+    app_state.gallery->media_foundation_started = true;
+
+    if (auto result = root_availability::initialize(app_state); !result) {
+      Logger().warn("Failed to initialize gallery root availability: {}", result.error());
+      return;
+    }
+
+    if (auto result = folder::service::ensure_all_root_folder_webview_mappings(app_state);
+        !result) {
+      Logger().warn("Failed to sync gallery root WebView mappings: {}", result.error());
       return;
     }
 
@@ -171,13 +159,10 @@ auto run_startup_task(core::AppState& app_state, std::function<void(core::AppSta
   }
 }
 
-// 启动 Gallery 模块；慢启动链路在模块自己的后台线程中继续推进。
-auto initialize(core::AppState& app_state, std::function<void(core::AppState&)> after_ready)
+auto start_background_tasks(core::AppState& app_state,
+                            std::function<void(core::AppState&)> after_ready)
     -> std::expected<void, std::string> {
   try {
-    app_state.gallery->shutdown_requested.store(false, std::memory_order_release);
-    // 每次初始化创建新的停止源，保证本轮 Gallery 扫描拿到未停止的 token。
-    app_state.gallery->scan_stop_source = std::stop_source{};
     app_state.gallery->startup_initialization_thread = std::jthread(
         [&app_state, after_ready = std::move(after_ready)](std::stop_token stop_token) mutable {
           run_startup_task(app_state, std::move(after_ready), stop_token);
@@ -220,8 +205,10 @@ auto cleanup(core::AppState& app_state,
     // 重置缩略图路径状态
     app_state.gallery->thumbnails_directory.clear();
 
-    // 与 initialize 中 MFStartup 成对；此后不应再调用视频分析。
-    MFShutdown();
+    if (app_state.gallery->media_foundation_started) {
+      MFShutdown();
+      app_state.gallery->media_foundation_started = false;
+    }
 
     Logger().info("Gallery module cleanup completed");
   } catch (const std::exception& e) {
