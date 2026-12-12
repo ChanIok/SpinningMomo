@@ -110,7 +110,7 @@ export function useMapScene() {
       if (loadId !== loadSequence) {
         return
       }
-      console.error('Failed to load map points:', error)
+      console.error('[map] Failed to load map points:', error)
       mapPoints.value = []
       mapStore.replaceMarkers([])
     } finally {

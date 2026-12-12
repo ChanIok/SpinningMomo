@@ -219,7 +219,7 @@ export function useGallerySelection() {
         }
       })
       .catch((error) => {
-        console.error('Failed to record selection history entry:', error)
+        console.error('[gallery] Failed to record selection history entry:', error)
         store.exitMultiSelectMode()
       })
     return asset

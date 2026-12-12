@@ -27,7 +27,7 @@ export function createWebViewTransport(): TransportMethods {
     if (isWebViewAvailable() && window.chrome?.webview) {
       window.chrome.webview.postMessage(message)
     } else if (isDebugMode) {
-      console.log('[WebView RPC]', 'Mock message (WebView2 not available):', message)
+      console.debug('[rpc:webview] Mock message (WebView2 not available):', message)
     } else {
       throw new JsonRpcError(JsonRpcErrorCode.TRANSPORT_UNAVAILABLE, 'WebView2 not available')
     }
@@ -63,10 +63,10 @@ export function createWebViewTransport(): TransportMethods {
         response.error.data
       )
       reject(error)
-      if (isDebugMode) console.log('[WebView RPC]', 'RPC error:', response.error)
+      if (isDebugMode) console.debug('[rpc:webview] RPC error:', response.error)
     } else {
       resolve(response.result)
-      if (isDebugMode) console.log('[WebView RPC]', 'RPC response:', response.id, response.result)
+      if (isDebugMode) console.debug('[rpc:webview] RPC response:', response.id, response.result)
     }
   }
 
@@ -77,13 +77,14 @@ export function createWebViewTransport(): TransportMethods {
         try {
           handler(notification.params)
         } catch (error) {
-          console.error(`Error in event handler for ${notification.method}:`, error)
+          console.error(`[rpc:webview] Error in event handler for ${notification.method}:`, error)
         }
       })
-      if (isDebugMode)
-        console.log('[WebView RPC]', 'Event received:', notification.method, notification.params)
+      if (isDebugMode) {
+        console.debug('[rpc:webview] Event received:', notification.method, notification.params)
+      }
     } else {
-      if (isDebugMode) console.log('[WebView RPC]', 'No handlers for event:', notification.method)
+      if (isDebugMode) console.debug('[rpc:webview] No handlers for event:', notification.method)
     }
   }
 
@@ -106,7 +107,7 @@ export function createWebViewTransport(): TransportMethods {
       const message = event.data
 
       if (!isValidJsonRpcMessage(message)) {
-        if (isDebugMode) console.log('[WebView RPC]', 'Invalid JSON-RPC message:', message)
+        if (isDebugMode) console.debug('[rpc:webview] Invalid JSON-RPC message:', message)
         return
       }
 
@@ -116,7 +117,7 @@ export function createWebViewTransport(): TransportMethods {
         handleNotification(message as JsonRpcNotification)
       }
     } catch (error) {
-      console.error('Failed to handle WebView message:', error)
+      console.error('[rpc:webview] Failed to handle WebView message:', error)
     }
   }
 
@@ -163,7 +164,7 @@ export function createWebViewTransport(): TransportMethods {
       // 先登记 pending 再发送，确保同步抛错和快速响应都能正确收敛。
       try {
         send(request)
-        if (isDebugMode) console.log('[WebView RPC]', 'RPC call:', method, params)
+        if (isDebugMode) console.debug('[rpc:webview] RPC call:', method, params)
       } catch (error) {
         if (timeoutHandle) clearTimeout(timeoutHandle)
         pendingRequests.delete(id)
@@ -194,7 +195,7 @@ export function createWebViewTransport(): TransportMethods {
         eventHandlers.set(method, new Set())
       }
       eventHandlers.get(method)!.add(handler)
-      if (isDebugMode) console.log('[WebView RPC]', 'Event listener added:', method)
+      if (isDebugMode) console.debug('[rpc:webview] Event listener added:', method)
     },
 
     off: (method: string, handler: (params: unknown) => void): void => {
@@ -205,21 +206,21 @@ export function createWebViewTransport(): TransportMethods {
           eventHandlers.delete(method)
         }
       }
-      if (isDebugMode) console.log('[WebView RPC]', 'Event listener removed:', method)
+      if (isDebugMode) console.debug('[rpc:webview] Event listener removed:', method)
     },
 
     initialize: async (): Promise<void> => {
       if (isInitialized) {
-        if (isDebugMode) console.log('[WebView RPC]', 'RPC already initialized.')
+        if (isDebugMode) console.debug('[rpc:webview] RPC already initialized')
         return
       }
 
       if (isWebViewAvailable() && window.chrome?.webview) {
         window.chrome.webview.addEventListener('message', handleMessage)
         isInitialized = true
-        if (isDebugMode) console.log('[WebView RPC]', 'WebView RPC initialized')
+        if (isDebugMode) console.debug('[rpc:webview] WebView RPC initialized')
       } else if (isDebugMode) {
-        console.log('[WebView RPC]', 'WebView2 not available, running in mock mode')
+        console.debug('[rpc:webview] WebView2 not available, running in mock mode')
       }
 
       // 确保在页面卸载时清理资源
@@ -250,7 +251,7 @@ export function createWebViewTransport(): TransportMethods {
       }
 
       isInitialized = false
-      if (isDebugMode) console.log('[WebView RPC]', 'WebView RPC disposed')
+      if (isDebugMode) console.debug('[rpc:webview] WebView RPC disposed')
     },
 
     getStats: (): TransportStats => {

@@ -76,7 +76,7 @@ export function initializeRPC(): void {
   const transport = getTransportMethods()
   // 异步初始化，不阻塞主线程
   transport.initialize().catch((error) => {
-    console.error('Failed to initialize RPC transport:', error)
+    console.error('[rpc] Failed to initialize RPC transport:', error)
   })
 }
 

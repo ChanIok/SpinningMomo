@@ -241,7 +241,7 @@ export function useGalleryLightbox() {
       // 历史写入失败时回滚 Store，避免出现看得见暗房但无法正常返回的半状态。
       await overlayHistory.openLightbox(asset.id)
     } catch (error) {
-      console.error('Failed to record lightbox history entry:', error)
+      console.error('[gallery:lightbox] Failed to record lightbox history entry:', error)
       store.closeLightbox()
     }
   }
@@ -321,7 +321,7 @@ export function useGalleryLightbox() {
     try {
       await overlayHistory.openLightbox(activeAsset.id)
     } catch (error) {
-      console.error('Failed to record lightbox compare history entry:', error)
+      console.error('[gallery:lightbox] Failed to record lightbox compare history entry:', error)
       store.closeLightbox()
       return false
     }

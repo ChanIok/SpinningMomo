@@ -180,7 +180,7 @@ function handleVideoError(event: Event) {
   }
   videoError.value = true
   void tryAutoRecoverByReload().catch((error) => {
-    console.warn('Failed to recover lightbox video:', error)
+    console.warn('[gallery:lightbox] Failed to recover lightbox video:', error)
   })
 }
 

@@ -13,7 +13,7 @@ export async function initializeAccessLevel(): Promise<void> {
     const result = await call<unknown>('system.getAccessLevel')
     if (result !== 'local' && result !== 'lan') {
       // 异常返回继续保持最小权限，避免误展示宿主机操作。
-      console.warn('Invalid access level response:', result)
+      console.warn('[access] Invalid access level response:', result)
       accessLevel = 'unknown'
       return
     }
@@ -22,7 +22,7 @@ export async function initializeAccessLevel(): Promise<void> {
   } catch (error) {
     // WebView2 本身就是本机调用者，可以在桥接探测失败时保留本机启动路径；
     // 普通浏览器则保持 unknown，避免把宿主机操作 UI 展示给远端用户。
-    console.warn('Failed to resolve HTTP access level:', error)
+    console.warn('[access] Failed to resolve HTTP access level:', error)
     accessLevel = isWebView() ? 'local' : 'unknown'
   }
 }

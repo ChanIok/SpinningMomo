@@ -204,8 +204,8 @@ async function handleCreateTag(name: string) {
   try {
     await createTag(name)
     isCreatingTag.value = false
-  } catch (error) {
-    console.error('Failed to create tag:', error)
+  } catch {
+    // 错误已在 useGallerySidebar 记录。
   }
 }
 
@@ -216,24 +216,24 @@ function handleCancelCreateTag() {
 async function handleRenameTag(tagId: number, newName: string) {
   try {
     await updateTag(tagId, newName)
-  } catch (error) {
-    console.error('Failed to rename tag:', error)
+  } catch {
+    // 错误已在 useGallerySidebar 记录。
   }
 }
 
 async function handleCreateChildTag(parentId: number, name: string) {
   try {
     await createTag(name, parentId)
-  } catch (error) {
-    console.error('Failed to create child tag:', error)
+  } catch {
+    // 错误已在 useGallerySidebar 记录。
   }
 }
 
 async function handleDeleteTag(tagId: number) {
   try {
     await deleteTag(tagId)
-  } catch (error) {
-    console.error('Failed to delete tag:', error)
+  } catch {
+    // 错误已在 useGallerySidebar 记录。
   }
 }
 

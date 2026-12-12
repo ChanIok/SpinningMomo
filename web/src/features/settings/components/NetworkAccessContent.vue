@@ -139,7 +139,7 @@ const updateQrCode = async (url: string) => {
     })
   } catch (error) {
     qrDataUrl.value = ''
-    console.error('Failed to generate LAN access QR code:', error)
+    console.error('[settings] Failed to generate LAN access QR code:', error)
   }
 }
 

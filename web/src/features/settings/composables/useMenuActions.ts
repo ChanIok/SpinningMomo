@@ -56,7 +56,7 @@ export const useMenuActions = () => {
 
       featureItems.value = items
     } catch (e) {
-      console.error('Failed to load feature items:', e)
+      console.error('[settings] Failed to load feature items:', e)
     } finally {
       isLoadingFeatures.value = false
     }

@@ -89,7 +89,7 @@ const refreshHomeStats = async () => {
       homeStats.value = stats
       hasLoadedHomeStats.value = true
     } catch (error) {
-      console.error('Failed to refresh home stats:', error)
+      console.error('[home] Failed to refresh home stats:', error)
     }
   } while (refreshQueued)
 

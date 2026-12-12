@@ -21,80 +21,15 @@ auto create_error_response(rfl::Generic request_id, ErrorCode error_code,
   return rfl::json::write<rfl::SnakeCaseToCamelCase>(error_response);
 }
 
-// 获取当前访问等级可以调用的已注册方法列表。
-auto get_method_list(const core::AppState& app_state, AccessLevel caller_access)
-    -> std::vector<MethodListItem> {
-  std::vector<MethodListItem> methods;
-  const auto& registry = app_state.rpc->registry;
-
-  for (const auto& [name, info] : registry) {
-    if (caller_access < info.required_access) {
-      continue;
-    }
-    methods.emplace_back(MethodListItem{.name = name, .description = info.description});
-  }
-
-  return methods;
-}
-
-// 处理系统内置方法，并在查询元数据时应用调用者访问等级。
-auto handle_system_method(core::AppState& app_state, const JsonRpcRequest& request,
-                          rfl::Generic request_id, AccessLevel caller_access)
-    -> std::optional<std::string> {
-  if (request.method == "system.listMethods") {
-    JsonRpcSuccessResponse success_response;
-    success_response.id = request_id;
-    success_response.result = rfl::to_generic(get_method_list(app_state, caller_access));
-    return rfl::json::write<rfl::SnakeCaseToCamelCase>(success_response);
-  }
-
+// 处理系统内置方法。
+auto handle_system_method(const JsonRpcRequest& request, rfl::Generic request_id,
+                          AccessLevel caller_access) -> std::optional<std::string> {
   if (request.method == "system.getAccessLevel") {
     // 前端只需要知道当前传输层已经确认的等级，不重复推断来源。
     JsonRpcSuccessResponse success_response;
     success_response.id = request_id;
     success_response.result = rfl::to_generic(
         caller_access == AccessLevel::local ? std::string{"local"} : std::string{"lan"});
-    return rfl::json::write<rfl::SnakeCaseToCamelCase>(success_response);
-  }
-
-  if (request.method == "system.methodSignature") {
-    // 提前验证参数
-    if (!request.params.has_value()) {
-      return create_error_response(request_id, ErrorCode::InvalidParams,
-                                   "Missing required parameter: method");
-    }
-
-    auto signature_request_result =
-        rfl::from_generic<MethodSignatureRequest, rfl::SnakeCaseToCamelCase>(
-            request.params.value());
-    if (!signature_request_result) {
-      return create_error_response(
-          request_id, ErrorCode::InvalidParams,
-          "Invalid parameters: " + signature_request_result.error().what());
-    }
-
-    const auto& registry = app_state.rpc->registry;
-    const auto method_it = registry.find(signature_request_result.value().method);
-
-    if (method_it == registry.end()) {
-      return create_error_response(request_id, ErrorCode::MethodNotFound,
-                                   "Method not found: " + signature_request_result.value().method);
-    }
-
-    // 方法签名本身也属于能力信息，未授权调用者不能用它探测受限接口。
-    if (caller_access < method_it->second.required_access) {
-      return create_error_response(request_id, ErrorCode::AccessDenied,
-                                   "Access denied for this method");
-    }
-
-    // 构造响应
-    MethodSignatureResponse signature_response{.method = method_it->second.name,
-                                               .description = method_it->second.description,
-                                               .params_schema = method_it->second.params_schema};
-
-    JsonRpcSuccessResponse success_response;
-    success_response.id = request_id;
-    success_response.result = rfl::to_generic<rfl::SnakeCaseToCamelCase>(signature_response);
     return rfl::json::write<rfl::SnakeCaseToCamelCase>(success_response);
   }
 
@@ -139,8 +74,7 @@ auto process_request(core::AppState& app_state, const std::string& request_json,
     }
 
     // 处理系统内置方法
-    if (auto system_response =
-            handle_system_method(app_state, request, request_id, caller_access)) {
+    if (auto system_response = handle_system_method(request, request_id, caller_access)) {
       co_return system_response.value();
     }
 

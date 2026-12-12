@@ -34,25 +34,18 @@ export const useTheme = () => {
    * 更新主题模式
    */
   const setTheme = async (mode: WebThemeMode) => {
-    try {
-      await store.updateSettings({
-        ...appSettings.value,
-        ui: {
-          ...appSettings.value.ui,
-          webTheme: {
-            ...appSettings.value.ui.webTheme,
-            mode,
-          },
+    await store.updateSettings({
+      ...appSettings.value,
+      ui: {
+        ...appSettings.value.ui,
+        webTheme: {
+          ...appSettings.value.ui.webTheme,
+          mode,
         },
-      })
+      },
+    })
 
-      syncAppearance()
-
-      console.log('✅ 主题已更新:', mode, '→', resolvedTheme.value)
-    } catch (error) {
-      console.error('❌ 更新主题失败:', error)
-      throw error
-    }
+    syncAppearance()
   }
 
   /**
@@ -60,11 +53,6 @@ export const useTheme = () => {
    */
   const initTheme = () => {
     syncAppearance()
-
-    console.log('🎨 主题初始化完成:', {
-      mode: themeMode.value,
-      resolved: resolvedTheme.value,
-    })
   }
 
   // 监听主题模式变化

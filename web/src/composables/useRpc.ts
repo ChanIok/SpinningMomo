@@ -31,7 +31,7 @@ export function useRpcStatus(refreshInterval = 1000) {
       isConnectedRef.value = isConnected()
       stats.value = getStats()
     } catch (error) {
-      console.error('Failed to get RPC status:', error)
+      console.error('[rpc] Failed to get RPC status:', error)
       transportType.value = null
       isConnectedRef.value = false
       stats.value = null

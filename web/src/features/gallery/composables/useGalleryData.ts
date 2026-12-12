@@ -34,7 +34,7 @@ const scheduleNotificationRefresh = useDebounceFn(async () => {
       const galleryData = useGalleryData()
       await galleryData.refreshCurrentQuery()
     } catch (error) {
-      console.error('Failed to refresh gallery after notification:', error)
+      console.error('[gallery] Failed to refresh gallery after notification:', error)
     }
   } while (notificationRefreshQueued)
 
@@ -67,7 +67,7 @@ export function useGalleryData() {
       store.setDimensionOptions(scopeKey, options)
     } catch (error) {
       if (!isCurrentRequest()) return
-      console.error('Failed to load dimension filter options:', error)
+      console.error('[gallery] Failed to load dimension filter options:', error)
       store.setDimensionOptions(scopeKey, null, t('gallery.toolbar.dimensionFilter.loadFailed'))
     }
   }
@@ -94,7 +94,7 @@ export function useGalleryData() {
       store.setDateFilterBuckets(scopeKey, response.buckets)
     } catch (error) {
       if (!isCurrentRequest()) return
-      console.error('Failed to load date filter buckets:', error)
+      console.error('[gallery] Failed to load date filter buckets:', error)
       store.setDateFilterBuckets(scopeKey, null, t('gallery.toolbar.dateFilter.loadFailed'))
     }
   }
@@ -386,7 +386,7 @@ export function useGalleryData() {
         tryFocusFirstResultWhenDetailsEmpty(requestVersion, initialFocus)
       })
       .catch((error) => {
-        console.warn('Failed to preheat gallery asset page:', error)
+        console.warn('[gallery] Failed to preheat gallery asset page:', error)
       })
   }
 
@@ -405,7 +405,7 @@ export function useGalleryData() {
 
       return response.items
     } catch (error) {
-      console.error('Failed to load asset layout meta:', error)
+      console.error('[gallery] Failed to load asset layout meta:', error)
       return []
     }
   }
@@ -468,11 +468,6 @@ export function useGalleryData() {
         store.replacePaginatedAssets(new Map())
         await reconcileActiveAsset(requestVersion)
         preheatCanvasPages(totalCount, requestVersion, preserveVisibleRange, initialFocus)
-
-        console.log('📊 加载完成(画布):', {
-          totalCount,
-          perPage: store.perPage,
-        })
         return
       }
 
@@ -511,15 +506,9 @@ export function useGalleryData() {
         index: response.activeAssetIndex,
       })
       tryFocusFirstResultWhenDetailsEmpty(requestVersion, initialFocus)
-
-      console.log('📊 加载完成(列表):', {
-        totalCount: response.totalCount,
-        loadedPages: [...pages.keys()],
-        perPage: store.perPage,
-      })
     } catch (error) {
       if (!store.isQueryVersionCurrent(requestVersion)) return
-      console.error('加载失败:', error)
+      console.error('[gallery] Failed to load assets:', error)
       store.setError(t('gallery.query.loadFailed'))
     } finally {
       store.finishQueryRefresh(requestVersion)
@@ -593,11 +582,6 @@ export function useGalleryData() {
         store.replacePaginatedAssets(new Map())
         await reconcileActiveAsset(requestVersion)
         preheatCanvasPages(totalCount, requestVersion, preserveVisibleRange, initialFocus)
-
-        console.log('📅 时间线数据加载成功(画布):', {
-          days: bucketsResponse.buckets.length,
-          total: totalCount,
-        })
         return
       }
 
@@ -628,12 +612,6 @@ export function useGalleryData() {
           index: bucketsResponse.activeAssetIndex,
         })
         tryFocusFirstResultWhenDetailsEmpty(requestVersion, initialFocus)
-
-        console.log('📅 时间线数据加载成功(列表):', {
-          days: bucketsResponse.buckets.length,
-          total: totalCount,
-          loadedPages: [...pages.keys()],
-        })
         return
       }
 
@@ -662,12 +640,6 @@ export function useGalleryData() {
         index: bucketsResponse.activeAssetIndex,
       })
       tryFocusFirstResultWhenDetailsEmpty(requestVersion, initialFocus)
-
-      console.log('📅 时间线数据加载成功(列表原位刷新):', {
-        days: bucketsResponse.buckets.length,
-        total: totalCount,
-        loadedPages: [...pages.keys()],
-      })
     } catch (error) {
       if (!store.isQueryVersionCurrent(requestVersion)) return
       commitSharedDateFilterBuckets(
@@ -675,7 +647,7 @@ export function useGalleryData() {
         null,
         t('gallery.toolbar.dateFilter.loadFailed')
       )
-      console.error('Failed to load timeline data:', error)
+      console.error('[gallery] Failed to load timeline data:', error)
       store.setError(t('gallery.timeline.loadFailed'))
     } finally {
       store.finishQueryRefresh(requestVersion)
@@ -770,10 +742,8 @@ export function useGalleryData() {
         }
 
         store.setPageAssets(pageNum, response.items)
-
-        console.log('✅ 第', pageNum, '页加载完成:', response.items.length, '个资产')
       } catch (error) {
-        console.error('加载第', pageNum, '页失败:', error)
+        console.error(`[gallery] Failed to load asset page ${pageNum}:`, error)
         throw error
       } finally {
         inFlightPageLoads.delete(requestKey)
@@ -804,7 +774,7 @@ export function useGalleryData() {
       const folderTree = await galleryApi.getFolderTree()
       store.setFolders(folderTree)
     } catch (error) {
-      console.error('Failed to load folder tree:', error)
+      console.error('[gallery] Failed to load folder tree:', error)
       store.setFoldersError(t('gallery.sidebar.folders.loadFailed'))
       throw error
     }
@@ -819,7 +789,7 @@ export function useGalleryData() {
       const tagTree = await galleryApi.getTagTree()
       store.setTags(tagTree)
     } catch (error) {
-      console.error('Failed to load tag tree:', error)
+      console.error('[gallery] Failed to load tag tree:', error)
       store.setTagsError(t('gallery.sidebar.tags.loadFailed'))
       throw error
     }
@@ -834,7 +804,7 @@ export function useGalleryData() {
 
       return result
     } catch (error) {
-      console.error('Failed to scan assets:', error)
+      console.error('[gallery] Failed to scan assets:', error)
       throw error
     }
   }
@@ -848,7 +818,7 @@ export function useGalleryData() {
 
       return result
     } catch (error) {
-      console.error('Failed to start scan task:', error)
+      console.error('[gallery] Failed to start scan task:', error)
       throw error
     }
   }

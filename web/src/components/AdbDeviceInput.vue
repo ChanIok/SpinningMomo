@@ -80,7 +80,7 @@ const loadDevices = async () => {
   } catch (error) {
     devices.value = []
     loadFailed.value = true
-    console.error('Failed to list ADB devices:', error)
+    console.error('[adb] Failed to list ADB devices:', error)
   } finally {
     isLoading.value = false
   }

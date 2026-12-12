@@ -116,7 +116,7 @@ export function useMapBridge(options: UseMapBridgeOptions) {
           targetOrigin
         )
       } catch (error) {
-        console.error('[MapBridge] Failed to post dev eval script:', error)
+        console.error('[map:bridge] Failed to post dev eval script:', error)
       }
       return
     }
@@ -128,7 +128,7 @@ export function useMapBridge(options: UseMapBridgeOptions) {
     try {
       contentWindow.postMessage(message, targetOrigin)
     } catch (error) {
-      console.error('[MapBridge] Failed to post runtime payload:', error)
+      console.error('[map:bridge] Failed to post runtime payload:', error)
     }
   }
 
@@ -152,7 +152,7 @@ export function useMapBridge(options: UseMapBridgeOptions) {
         // 地图是暗房的跨页面父级；一次导航直接携带暗房快照，关闭时才能返回地图。
         await router.push(buildGalleryLightboxRoute(assetId))
       } catch (error) {
-        console.error('[MapBridge] Failed to open gallery asset:', error)
+        console.error('[map:bridge] Failed to open gallery asset:', error)
       }
       return
     }
@@ -180,11 +180,11 @@ export function useMapBridge(options: UseMapBridgeOptions) {
         const mapConfig = await getInfinityNikkiMapConfig()
         success = downloadPolygonJson(data.payload ?? {}, mapConfig)
       } catch (error) {
-        console.warn('[MapBridge] Polygon export ignored: map config is unavailable.', error)
+        console.warn('[map:bridge] Polygon export ignored: map config is unavailable.', error)
         return
       }
       if (!success) {
-        console.warn('[MapBridge] Polygon export ignored: valid points and worldId are required.')
+        console.warn('[map:bridge] Polygon export ignored: valid points and worldId are required.')
       }
       return
     }

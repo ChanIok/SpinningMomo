@@ -169,7 +169,7 @@ export function useLightboxSwipeNavigation(options: UseLightboxSwipeNavigationOp
         ? `${target.tagName.toLowerCase()}${targetClass ? `.${targetClass.trim().replace(/\s+/g, '.')}` : ''}`
         : target?.constructor?.name
 
-    console.log(`[LightboxGesture] ${label}`, {
+    console.debug(`[gallery:gesture] ${label}`, {
       eventType: event?.type,
       pointerId: event?.pointerId,
       pointerType: event?.pointerType,

@@ -180,7 +180,7 @@ const updateBackgroundImage = (root: HTMLElement, imageUrl: string | null): void
       root.style.setProperty('--app-background-image', 'none')
       setBackgroundVisibility(root, false)
       appliedBackgroundUrl = null
-      console.warn('Failed to decode background image before display.', error)
+      console.warn('[settings] Failed to decode background image before display:', error)
     })
 }
 

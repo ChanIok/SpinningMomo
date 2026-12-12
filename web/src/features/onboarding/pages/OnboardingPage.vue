@@ -192,7 +192,7 @@ const detectInfinityNikkiGameDir = async (): Promise<string | null> => {
     configuredInfinityNikkiGameDir.value = detectedGameDir
     return detectedGameDir
   } catch (error) {
-    console.error('Failed to detect Infinity Nikki directory:', error)
+    console.error('[onboarding] Failed to detect Infinity Nikki directory:', error)
     return null
   }
 }
@@ -303,7 +303,7 @@ const completeOnboarding = async () => {
     step.value = 4
   } catch (error) {
     toast.error(t('onboarding.common.saveFailed'))
-    console.error('Failed to complete onboarding:', error)
+    console.error('[onboarding] Failed to complete onboarding:', error)
   } finally {
     isSubmitting.value = false
   }
@@ -318,7 +318,7 @@ const enterMainInterface = async () => {
     }
   } catch (error) {
     toast.error(t('onboarding.common.enterFailed'))
-    console.error('Failed to enter main interface:', error)
+    console.error('[onboarding] Failed to enter main interface:', error)
   } finally {
     isSubmitting.value = false
   }

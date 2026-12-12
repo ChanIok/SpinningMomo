@@ -102,19 +102,19 @@ const isDetailsOpen = computed(() => galleryStore.detailsOpen)
 
 const handleMinimize = () => {
   call('webview.minimize').catch((err) => {
-    console.error('Failed to minimize window:', err)
+    console.error('[window] Failed to minimize window:', err)
   })
 }
 
 const handleMaximizeToggle = () => {
   call('webview.toggleMaximize').catch((err) => {
-    console.error('Failed to toggle maximize window:', err)
+    console.error('[window] Failed to toggle maximize window:', err)
   })
 }
 
 const handleClose = () => {
   call('webview.close').catch((err) => {
-    console.error('Failed to close window:', err)
+    console.error('[window] Failed to close window:', err)
   })
 }
 

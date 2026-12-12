@@ -5,7 +5,6 @@
 #include "vendor/asio.hpp"
 #include "vendor/rfl.hpp"
 
-#include "core/build_config.hpp"
 #include "core/rpc/types.hpp"
 #include "core/state/app_state.hpp"
 #include "utils/logger/logger.hpp"
@@ -62,15 +61,9 @@ inline auto register_method(core::AppState& app_state,
     }
   };
 
-  std::string params_schema;
-  if constexpr (core::build_config::rpc_json_schema_enabled()) {
-    params_schema = rfl::json::to_schema<Request, rfl::SnakeCaseToCamelCase>();
-  }
-
   // 注册表取得包装处理器的唯一所有权
   registry[method_name] = MethodInfo{.name = method_name,
                                      .description = description,
-                                     .params_schema = std::move(params_schema),
                                      .required_access = required_access,
                                      .handler = std::move(wrapped_handler)};
 }

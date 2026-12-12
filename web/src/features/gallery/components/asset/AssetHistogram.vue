@@ -196,7 +196,7 @@ async function refreshHistogram() {
       return
     }
 
-    console.error('Failed to compute asset histogram:', error)
+    console.error('[gallery] Failed to compute asset histogram:', error)
     histogram.value = null
     hasError.value = true
   }

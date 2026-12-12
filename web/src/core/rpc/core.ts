@@ -32,7 +32,7 @@ function ensureTransportInitialized(): TransportMethods {
     currentTransport = createTransportMethods(transportType)
 
     if (isDebugMode) {
-      console.log(`[RPC] Using ${transportType} transport`)
+      console.debug(`[rpc] Using ${transportType} transport`)
     }
   }
   return currentTransport

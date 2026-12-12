@@ -137,7 +137,7 @@ const handleLayoutChange = async (field: keyof FloatingWindowLayout, value: stri
         [field]: numValue,
       })
     } catch (error) {
-      console.error('Failed to update layout settings:', error)
+      console.error('[settings] Failed to update layout settings:', error)
     }
   }
 }

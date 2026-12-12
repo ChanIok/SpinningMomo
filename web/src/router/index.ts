@@ -8,7 +8,6 @@ const SettingsPage = () => import('@/features/settings/pages/SettingsPage.vue')
 const AboutPage = () => import('@/features/about/pages/AboutPage.vue')
 const MapPage = () => import('@/features/map/pages/MapPage.vue')
 
-import playgroundRoutes from '@/features/playground/routes'
 import galleryRoutes from '@/features/gallery/routes'
 import NotFoundPage from '@/features/common/pages/NotFoundPage.vue'
 
@@ -59,7 +58,6 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'app.navigation.about',
     },
   },
-  ...playgroundRoutes,
   {
     path: '/:pathMatch(.*)*',
     name: 'not-found',

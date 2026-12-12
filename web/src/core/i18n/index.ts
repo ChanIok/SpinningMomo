@@ -92,7 +92,7 @@ async function setLocale(newLocale: Locale): Promise<void> {
     messages.value = loaded
     locale.value = newLocale
   } catch (error) {
-    console.error(`Failed to load locale: ${newLocale}`, error)
+    console.error(`[i18n] Failed to load locale: ${newLocale}`, error)
   }
 }
 

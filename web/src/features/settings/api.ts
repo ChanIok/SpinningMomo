@@ -203,59 +203,47 @@ export async function analyzeBackgroundImage(
  * 选择背景图片文件
  */
 export async function selectBackgroundImage(): Promise<string | null> {
-  try {
-    // 背景图片选择同样需要访问宿主机文件系统。
-    if (!isLocalAccess()) {
-      throw new Error('File selection is only available in the local application window.')
-    }
-
-    const parentWindowMode = isWebView() ? 1 : 2
-
-    const result = await call<{
-      paths: string[]
-    }>(
-      'dialog.openFile',
-      {
-        title: '选择背景图片',
-        filter:
-          '图片文件 (*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp)|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp|所有文件 (*.*)|*.*',
-        allow_multiple: false,
-        parentWindowMode,
-      },
-      0
-    )
-
-    if (result.paths && result.paths.length > 0) {
-      console.log('已选择背景图片:', result.paths[0])
-      return result.paths[0] || null
-    }
-
-    return null
-  } catch (error) {
-    console.error('Failed to select background image:', error)
-    throw error
+  // 背景图片选择同样需要访问宿主机文件系统。
+  if (!isLocalAccess()) {
+    throw new Error('File selection is only available in the local application window.')
   }
+
+  const parentWindowMode = isWebView() ? 1 : 2
+
+  const result = await call<{
+    paths: string[]
+  }>(
+    'dialog.openFile',
+    {
+      title: '选择背景图片',
+      filter:
+        '图片文件 (*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp)|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp|所有文件 (*.*)|*.*',
+      allow_multiple: false,
+      parentWindowMode,
+    },
+    0
+  )
+
+  if (result.paths && result.paths.length > 0) {
+    return result.paths[0] || null
+  }
+
+  return null
 }
 
 /**
  * 导入背景图片到后端托管目录
  */
 export async function importBackgroundImage(sourcePath: string): Promise<string> {
-  try {
-    const result = await call<BackgroundImportResult>(
-      'settings.background.import',
-      {
-        sourcePath,
-      },
-      0
-    )
+  const result = await call<BackgroundImportResult>(
+    'settings.background.import',
+    {
+      sourcePath,
+    },
+    0
+  )
 
-    console.log('背景图片已导入到托管目录:', result.imageFileName)
-    return result.imageFileName
-  } catch (error) {
-    console.error('Failed to import background image:', error)
-    throw error
-  }
+  return result.imageFileName
 }
 
 /**
@@ -271,6 +259,6 @@ export async function removeBackgroundImageResource(imageFileName: string): Prom
       imageFileName,
     })
   } catch (error) {
-    console.warn('Failed to clean up old background image:', error)
+    console.warn('[settings] Failed to clean up old background image:', error)
   }
 }

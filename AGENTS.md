@@ -87,7 +87,7 @@ The main frontend lives in `web/` and uses Vue 3 + TypeScript + Pinia + Tailwind
 - `web/src/core/i18n/` — client-side i18n
 - `web/src/core/env/` — runtime environment detection
 - `web/src/core/tasks/` — frontend task orchestration
-- `web/src/features/` — feature modules (gallery, settings, home, about, map, onboarding, common, playground)
+- `web/src/features/` — feature modules (gallery, settings, home, about, map, onboarding, common)
 - `web/src/composables/` — shared composables (`useRpc`, `useI18n`, `useToast`)
 - `web/src/extensions/` — game-specific integrations (infinity_nikki)
 - `web/src/router/` — routes
@@ -153,7 +153,7 @@ Test Policy: Do not run tests automatically. Let the user confirm or run tests m
 
 - **Scenario Tests (TypeScript)**: End-to-end scenario tests live under `tests/scenarios/` (run via `pnpm run test:scenarios`). They test a compiled `SpinningMomo.exe` in isolated portable sandboxes via JSON-RPC. Close any running application instance before testing. The default gates the Release build (`build/windows/x64/release/`); content-hash semantics only hold in Release, so run `xmake release` before testing. Point at another build (e.g. Debug) via `--exe=<path>` / `SPINNING_MOMO_EXE`.
 - **Unit Tests (C++)**: Legacy doctest unit tests live under `tests/` (run via `xmake test`).
-- **Interactive Debugging**: Interactive RPC testing tools live in `web/src/features/playground/` and root `playground/`.
+- **Interactive Debugging**: Interactive RPC testing scripts live in root `playground/`.
 
 
 ## Adding a New Feature

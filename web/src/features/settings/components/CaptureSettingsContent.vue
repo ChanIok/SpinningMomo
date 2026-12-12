@@ -170,7 +170,7 @@ const handleSelectOutputDir = async () => {
     pendingOutputDir.value = result.path
     isOutputDirGalleryDialogOpen.value = true
   } catch (error) {
-    console.error('Failed to select output directory:', error)
+    console.error('[settings] Failed to select output directory:', error)
     toast.error(t('settings.function.error.title'), {
       description:
         (error as Error).message || t('settings.function.outputDir.invalidDirDescription'),
@@ -212,7 +212,7 @@ const handleSelectGameAlbumDir = async () => {
     )
     await updateGameAlbumPath(result.path)
   } catch (error) {
-    console.error('Failed to select game album directory:', error)
+    console.error('[settings] Failed to select game album directory:', error)
     clearError()
   } finally {
     isSelectingGameAlbumDir.value = false

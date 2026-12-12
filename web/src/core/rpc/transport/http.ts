@@ -38,19 +38,19 @@ export function createHttpTransport(): TransportMethods {
             handleNotification(message)
           }
         } catch (error) {
-          console.error('Failed to parse SSE message:', error)
+          console.error('[rpc:http] Failed to parse SSE message:', error)
         }
       }
 
       eventSource.onerror = (error) => {
-        console.error('SSE connection error:', error)
+        console.error('[rpc:http] SSE connection error:', error)
       }
 
       eventSource.onopen = () => {
-        if (isDebugMode) console.log('[HTTP RPC]', 'SSE connected')
+        if (isDebugMode) console.debug('[rpc:http] SSE connected')
       }
     } catch (error) {
-      console.error('Failed to create EventSource:', error)
+      console.error('[rpc:http] Failed to create EventSource:', error)
     }
   }
 
@@ -71,13 +71,14 @@ export function createHttpTransport(): TransportMethods {
         try {
           handler(notification.params)
         } catch (error) {
-          console.error(`Error in event handler for ${notification.method}:`, error)
+          console.error(`[rpc:http] Error in event handler for ${notification.method}:`, error)
         }
       })
-      if (isDebugMode)
-        console.log('[HTTP RPC]', 'Event received:', notification.method, notification.params)
+      if (isDebugMode) {
+        console.debug('[rpc:http] Event received:', notification.method, notification.params)
+      }
     } else {
-      if (isDebugMode) console.log('[HTTP RPC]', 'No handlers for event:', notification.method)
+      if (isDebugMode) console.debug('[rpc:http] No handlers for event:', notification.method)
     }
   }
 
@@ -148,7 +149,7 @@ export function createHttpTransport(): TransportMethods {
               resolve(responseJson.result as T)
             }
 
-            if (isDebugMode) console.log('[HTTP RPC]', 'RPC response:', method, responseJson)
+            if (isDebugMode) console.debug('[rpc:http] RPC response:', method, responseJson)
           })
           .catch((error: unknown) => {
             if (timeoutHandle) clearTimeout(timeoutHandle)
@@ -183,7 +184,7 @@ export function createHttpTransport(): TransportMethods {
             )
           })
 
-        if (isDebugMode) console.log('[HTTP RPC]', 'RPC call:', method, params)
+        if (isDebugMode) console.debug('[rpc:http] RPC call:', method, params)
       })
     },
 
@@ -203,7 +204,7 @@ export function createHttpTransport(): TransportMethods {
       // 确保 SSE 连接已建立
       ensureEventSourceConnected()
 
-      if (isDebugMode) console.log('[HTTP RPC]', 'Event listener added:', method)
+      if (isDebugMode) console.debug('[rpc:http] Event listener added:', method)
     },
 
     off: (method: string, handler: (params: unknown) => void): void => {
@@ -214,12 +215,12 @@ export function createHttpTransport(): TransportMethods {
           eventHandlers.delete(method)
         }
       }
-      if (isDebugMode) console.log('[HTTP RPC]', 'Event listener removed:', method)
+      if (isDebugMode) console.debug('[rpc:http] Event listener removed:', method)
     },
 
     initialize: async (): Promise<void> => {
       if (isInitialized) {
-        if (isDebugMode) console.log('[HTTP RPC]', 'RPC already initialized.')
+        if (isDebugMode) console.debug('[rpc:http] RPC already initialized')
         return
       }
 
@@ -228,7 +229,7 @@ export function createHttpTransport(): TransportMethods {
       }
 
       isInitialized = true
-      if (isDebugMode) console.log('[HTTP RPC]', 'HTTP RPC initialized')
+      if (isDebugMode) console.debug('[rpc:http] HTTP RPC initialized')
 
       // 页面卸载时清理资源
       if (typeof window !== 'undefined') {
@@ -256,7 +257,7 @@ export function createHttpTransport(): TransportMethods {
       }
 
       isInitialized = false
-      if (isDebugMode) console.log('[HTTP RPC]', 'HTTP RPC disposed')
+      if (isDebugMode) console.debug('[rpc:http] HTTP RPC disposed')
     },
 
     getStats: (): TransportStats => {

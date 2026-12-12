@@ -96,7 +96,7 @@ const loadMonitors = async () => {
   } catch (error) {
     monitorsLoaded.value = false
     monitorsError.value = true
-    console.error('Failed to list monitors:', error)
+    console.error('[settings] Failed to list monitors:', error)
   } finally {
     monitorsLoading.value = false
   }
@@ -107,7 +107,7 @@ const handleMonitorChange = async (value: string) => {
   try {
     await updateWindowMonitor(value === FOLLOW_FLOATING_WINDOW ? '' : value)
   } catch (error) {
-    console.error('Failed to update target monitor:', error)
+    console.error('[settings] Failed to update target monitor:', error)
   }
 }
 
@@ -155,14 +155,14 @@ const handleVirtualDisplayOverlayToggle = async (enabled: boolean) => {
   try {
     await updateWindowUseVirtualDisplayOverlay(enabled)
   } catch (error) {
-    console.error('Failed to update virtual display overlay mode:', error)
+    console.error('[settings] Failed to update virtual display overlay mode:', error)
   }
 }
 const handleVirtualDisplayChange = async (value: string) => {
   try {
     await updateWindowVirtualDisplay(value)
   } catch (error) {
-    console.error('Failed to update virtual display:', error)
+    console.error('[settings] Failed to update virtual display:', error)
   }
 }
 
@@ -202,7 +202,7 @@ const handleTitleChange = async () => {
   try {
     await updateWindowTitle(nextTitle)
   } catch (error) {
-    console.error('Failed to update window title:', error)
+    console.error('[settings] Failed to update window title:', error)
   }
 }
 
@@ -213,7 +213,7 @@ const handleTitlePicked = async (title: string) => {
   try {
     await updateWindowTitle(title)
   } catch (error) {
-    console.error('Failed to update window title:', error)
+    console.error('[settings] Failed to update window title:', error)
   }
 }
 
@@ -235,7 +235,7 @@ const handleResetResolutionModeChange = async (value: string) => {
     inputResetHeight.value = height
     await updateWindowResetResolution(width, height)
   } catch (error) {
-    console.error('Failed to update reset resolution mode:', error)
+    console.error('[settings] Failed to update reset resolution mode:', error)
   }
 }
 
@@ -249,7 +249,7 @@ const handleResetResolutionChange = async () => {
   try {
     await updateWindowResetResolution(Math.trunc(width), Math.trunc(height))
   } catch (error) {
-    console.error('Failed to update reset resolution:', error)
+    console.error('[settings] Failed to update reset resolution:', error)
   }
 }
 

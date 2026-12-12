@@ -41,23 +41,6 @@ using RpcAwaitable = asio::awaitable<RpcResult<T>>;
 
 using RpcJsonAwaitable = asio::awaitable<std::string>;
 
-struct MethodListItem {
-  std::string name;
-  std::string description;
-};
-
-// 方法签名请求结构
-struct MethodSignatureRequest {
-  std::string method;  // 要查询的方法名
-};
-
-// 方法签名响应结构
-struct MethodSignatureResponse {
-  std::string method;         // 方法名
-  std::string description;    // 方法描述
-  std::string params_schema;  // 参数的JSON Schema
-};
-
 // JSON-RPC请求结构
 struct JsonRpcRequest {
   std::string jsonrpc;                 // 必须为 "2.0"
@@ -84,7 +67,6 @@ struct JsonRpcErrorResponse {
 struct MethodInfo {
   std::string name;
   std::string description;
-  std::string params_schema;  // 参数的JSON Schema
   AccessLevel required_access = AccessLevel::local;
   std::move_only_function<RpcJsonAwaitable(rfl::Generic, rfl::Generic) const> handler;
 };

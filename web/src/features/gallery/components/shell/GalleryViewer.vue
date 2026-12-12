@@ -178,7 +178,7 @@ async function restoreLightboxFromQuery() {
     await overlayHistory.openLightbox(assetId)
     clearLightboxRecoveryParams()
   } catch (error) {
-    console.warn('Failed to restore lightbox state:', error)
+    console.warn('[gallery:lightbox] Failed to restore lightbox state:', error)
   } finally {
     isRestoringLightbox = false
   }
@@ -265,7 +265,7 @@ async function syncLightboxFromHistory() {
     // 只有异步恢复完成且路由没有再次变化时才打开暗房，避免旧请求覆盖新状态。
     store.openLightbox()
   } catch (error) {
-    console.warn('Failed to restore lightbox history state:', error)
+    console.warn('[gallery:lightbox] Failed to restore lightbox history state:', error)
   } finally {
     if (requestId === lightboxHistoryRestoreRequest) {
       isRestoringLightbox = false
@@ -674,7 +674,6 @@ watch(
     if (isRestoringLightbox) {
       return
     }
-    console.log('🔄 筛选条件变化，重新加载数据')
     await galleryData.refreshCurrentQuery({
       refreshScopeMeta: false,
       preserveVisibleRange: false,

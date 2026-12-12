@@ -81,9 +81,8 @@ export function useGallerySidebar() {
   async function createFolder(parentFolderId: number, name: string) {
     try {
       await galleryApi.createFolder({ parentFolderId, name })
-      console.log('📁 创建文件夹:', parentFolderId, name)
     } catch (error) {
-      console.error('Failed to create folder:', error)
+      console.error('[gallery] Failed to create folder:', error)
       throw error
     }
   }
@@ -91,7 +90,7 @@ export function useGallerySidebar() {
   /**
    * 选择文件夹
    */
-  function selectFolder(folderId: number, folderName: string) {
+  function selectFolder(folderId: number, _folderName?: string) {
     store.setFilter({ folderId: String(folderId), tagIds: [], tagMatchMode: 'any' })
 
     // 普通浏览时文件夹本身是详情焦点；暗房中保持当前图片详情，
@@ -102,8 +101,6 @@ export function useGallerySidebar() {
         store.setDetailsFocus({ type: 'folder', folderId: folder.id })
       }
     }
-
-    console.log('📁 选择文件夹:', folderName)
   }
 
   /**
@@ -112,7 +109,6 @@ export function useGallerySidebar() {
   function clearFolderFilter() {
     store.setFilter({ folderId: undefined })
     store.setDetailsFocus({ type: 'folder', folderId: ROOT_FOLDER_ID })
-    console.log('📁 清空文件夹筛选')
   }
 
   /**
@@ -124,9 +120,8 @@ export function useGallerySidebar() {
         id,
         displayName,
       })
-      console.log('✏️ 更新文件夹显示名称:', id)
     } catch (error) {
-      console.error('Failed to update folder display name:', error)
+      console.error('[gallery] Failed to update folder display name:', error)
       throw error
     }
   }
@@ -137,9 +132,8 @@ export function useGallerySidebar() {
   async function openFolderInExplorer(id: number) {
     try {
       await galleryApi.openFolderInExplorer(id)
-      console.log('📂 在资源管理器中打开文件夹:', id)
     } catch (error) {
-      console.error('Failed to open folder in explorer:', error)
+      console.error('[gallery] Failed to open folder in explorer:', error)
       throw error
     }
   }
@@ -150,10 +144,9 @@ export function useGallerySidebar() {
   async function removeFolderWatch(id: number) {
     try {
       const result = await galleryApi.removeFolderWatch(id)
-      console.log('🗑️ 移出文件夹监听:', id)
       return result
     } catch (error) {
-      console.error('Failed to remove folder watch:', error)
+      console.error('[gallery] Failed to remove folder watch:', error)
       throw error
     }
   }
@@ -164,13 +157,12 @@ export function useGallerySidebar() {
   function clearTagFilter() {
     store.setFilter({ tagIds: [], tagMatchMode: 'any' })
     store.setDetailsFocus({ type: 'tag', tagId: ROOT_TAG_ID })
-    console.log('🏷️ 清空标签筛选')
   }
 
   /**
    * 选择标签
    */
-  function selectTag(tagId: number, tagName: string) {
+  function selectTag(tagId: number, _tagName?: string) {
     store.setFilter({ folderId: undefined, tagIds: [tagId], tagMatchMode: 'any' })
 
     // 查找标签对象并设置详情面板
@@ -178,8 +170,6 @@ export function useGallerySidebar() {
     if (tag) {
       store.setDetailsFocus({ type: 'tag', tagId: tag.id })
     }
-
-    console.log('🏷️ 选择标签:', tagName)
   }
 
   /**
@@ -190,8 +180,6 @@ export function useGallerySidebar() {
 
     // 清除详情面板焦点
     store.clearDetailsFocus()
-
-    console.log('📷 显示所有媒体')
   }
 
   /**
@@ -204,7 +192,7 @@ export function useGallerySidebar() {
       const tagTree = await galleryApi.getTagTree()
       store.setTags(tagTree)
     } catch (error) {
-      console.error('Failed to load tag tree:', error)
+      console.error('[gallery] Failed to load tag tree:', error)
       store.setTagsError(t('gallery.sidebar.tags.loadFailed'))
       throw error
     }
@@ -215,8 +203,6 @@ export function useGallerySidebar() {
    */
   async function createTag(name: string, parentId?: number) {
     try {
-      console.log('➕ 创建标签:', name, parentId ? `(父标签ID: ${parentId})` : '')
-
       const result = await galleryApi.createTag({
         name,
         parentId,
@@ -225,10 +211,9 @@ export function useGallerySidebar() {
       // 重新加载标签树
       await loadTagTree()
 
-      console.log('✅ 标签创建成功:', result.id)
       return result.id
     } catch (error) {
-      console.error('Failed to create tag:', error)
+      console.error('[gallery] Failed to create tag:', error)
       throw error
     }
   }
@@ -238,8 +223,6 @@ export function useGallerySidebar() {
    */
   async function updateTag(id: number, name: string) {
     try {
-      console.log('✏️ 更新标签:', id, name)
-
       await galleryApi.updateTag({
         id,
         name,
@@ -250,10 +233,8 @@ export function useGallerySidebar() {
 
       // 重新加载标签树
       await loadTagTree()
-
-      console.log('✅ 标签更新成功')
     } catch (error) {
-      console.error('Failed to update tag:', error)
+      console.error('[gallery] Failed to update tag:', error)
       throw error
     }
   }
@@ -263,8 +244,6 @@ export function useGallerySidebar() {
    */
   async function deleteTag(id: number) {
     try {
-      console.log('🗑️ 删除标签:', id)
-
       await galleryApi.deleteTag(id)
 
       // 删除标签会影响任意资产的胶囊内容，无法按资产精确失效。
@@ -278,10 +257,8 @@ export function useGallerySidebar() {
         store.setFilter({ tagIds: [], tagMatchMode: 'any' })
         store.clearDetailsFocus()
       }
-
-      console.log('✅ 标签删除成功')
     } catch (error) {
-      console.error('Failed to delete tag:', error)
+      console.error('[gallery] Failed to delete tag:', error)
       throw error
     }
   }

@@ -151,7 +151,7 @@ export function useGalleryAssetActions() {
   async function refreshTagViewsAfterMutation(mutatedTagIds?: number[]) {
     // 异步刷新标签树计数，保持侧栏与操作栏数字同步
     const treePromise = galleryData.loadTagTree().catch((error) => {
-      console.error('Failed to reload tag tree after mutation:', error)
+      console.error('[gallery] Failed to reload tag tree after mutation:', error)
     })
 
     // 仅当当前筛选正在按被修改的标签过滤时，列表中的资产才可能需要移出/移入当前结果集
@@ -168,7 +168,7 @@ export function useGalleryAssetActions() {
         await treePromise
       }
     } catch (error) {
-      console.error('Failed to refresh gallery after tag mutation:', error)
+      console.error('[gallery] Failed to refresh gallery after tag mutation:', error)
     }
   }
 

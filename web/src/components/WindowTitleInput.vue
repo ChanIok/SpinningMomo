@@ -95,7 +95,7 @@ const loadVisibleWindows = async () => {
   } catch (error) {
     visibleWindows.value = []
     loadFailed.value = true
-    console.error('Failed to list visible windows:', error)
+    console.error('[window] Failed to list visible windows:', error)
   } finally {
     isLoading.value = false
   }

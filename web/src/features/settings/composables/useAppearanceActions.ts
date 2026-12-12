@@ -282,7 +282,10 @@ export const useAppearanceActions = () => {
         try {
           await applyWallpaperAnalysis(imageFileName, true)
         } catch (error) {
-          console.warn('分析背景图片失败，使用基础背景设置:', error)
+          console.warn(
+            '[settings] Failed to analyze background image, falling back to basic background:',
+            error
+          )
           await updateBackgroundSettings({
             type: 'image',
             imageFileName,
@@ -293,7 +296,7 @@ export const useAppearanceActions = () => {
         }
       }
     } catch (error) {
-      console.error('设置背景图片失败:', error)
+      console.error('[settings] Failed to set background image:', error)
       throw error
     }
   }
@@ -309,7 +312,7 @@ export const useAppearanceActions = () => {
         void removeBackgroundImageResource(previousImageFileName)
       }
     } catch (error) {
-      console.error('移除背景图片失败:', error)
+      console.error('[settings] Failed to remove background image:', error)
       throw error
     }
   }

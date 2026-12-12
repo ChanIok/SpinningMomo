@@ -298,7 +298,7 @@ async function reloadBatchSummary() {
     if (store.isBatchSummaryRequestCurrent(requestVersion)) {
       store.setBatchSummary(null)
     }
-    console.error('Failed to load batch selection summary:', error)
+    console.error('[gallery] Failed to load batch selection summary:', error)
   } finally {
     store.finishBatchSummaryRefresh(requestVersion)
   }
@@ -315,7 +315,7 @@ watch(
         store.setAssetTagsForAssets([assetId], { [assetId]: tags })
       }
     } catch (error) {
-      console.error('Failed to load asset tags:', error)
+      console.error('[gallery] Failed to load asset tags:', error)
     }
   },
   { immediate: true }
@@ -345,7 +345,7 @@ watch(
     } catch (error) {
       if (requestToken !== mainColorsRequestToken) return
       assetMainColors.value = []
-      console.error('Failed to load asset main colors:', error)
+      console.error('[gallery] Failed to load asset main colors:', error)
     }
   },
   { immediate: true }
@@ -373,7 +373,7 @@ watch(
       infinityNikkiDetailsSnapshot.value = { assetId, details }
     } catch (error) {
       if (requestToken === infinityNikkiRequestToken) {
-        console.error('Failed to load Infinity Nikki details:', error)
+        console.error('[gallery] Failed to load Infinity Nikki details:', error)
         infinityNikkiDetailsSnapshot.value = null
       }
     }
@@ -440,7 +440,7 @@ async function handleTagSelectorOpen(open: boolean) {
   try {
     await loadTagTree()
   } catch (error) {
-    console.error('Failed to load tag tree for details:', error)
+    console.error('[gallery] Failed to load tag tree for details:', error)
   }
 }
 
@@ -458,7 +458,7 @@ async function handleRemoveTag(tagId: number) {
     store.removeTagsFromAssetMap([assetId], [tagId])
     await assetActions.refreshTagViewsAfterMutation([tagId])
   } catch (error) {
-    console.error('Failed to remove tag:', error)
+    console.error('[gallery] Failed to remove tag:', error)
   }
 }
 
@@ -489,7 +489,7 @@ async function handleToggleTag(tagId: number) {
 
     await assetActions.refreshTagViewsAfterMutation([tagId])
   } catch (error) {
-    console.error('Failed to toggle tag:', error)
+    console.error('[gallery] Failed to toggle tag:', error)
   }
 }
 
@@ -498,7 +498,7 @@ async function handleRemoveBatchTag(tagId: number) {
     await assetActions.removeTagFromSelectedAssets(tagId)
     await reloadBatchSummary()
   } catch (error) {
-    console.error('Failed to remove tag from selection:', error)
+    console.error('[gallery] Failed to remove tag from selection:', error)
   }
 }
 
@@ -513,7 +513,7 @@ async function handleToggleBatchTag(tagId: number) {
     }
     await reloadBatchSummary()
   } catch (error) {
-    console.error('Failed to toggle tag on selection:', error)
+    console.error('[gallery] Failed to toggle tag on selection:', error)
   }
 }
 

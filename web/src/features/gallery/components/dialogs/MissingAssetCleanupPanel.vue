@@ -75,7 +75,7 @@ async function load() {
     data.value = await galleryApi.getMissingAssets()
     expandedFolders.value = new Set(groups.value.map((group) => group.path))
   } catch (cause) {
-    console.error('Failed to load missing assets:', cause)
+    console.error('[gallery] Failed to load missing assets:', cause)
     toast.error(t('gallery.preferences.maintenance.loadFailed'))
   }
 }
@@ -101,7 +101,7 @@ async function purgeOne(assetId: number) {
     }
     await load()
   } catch (cause) {
-    console.error('Failed to purge missing asset:', cause)
+    console.error('[gallery] Failed to purge missing asset:', cause)
     toast.error(t('gallery.preferences.maintenance.purgeFailed'))
   }
 }
@@ -119,7 +119,7 @@ async function purgeAll() {
     confirmAllOpen.value = false
     await load()
   } catch (cause) {
-    console.error('Failed to purge all missing assets:', cause)
+    console.error('[gallery] Failed to purge all missing assets:', cause)
     toast.error(t('gallery.preferences.maintenance.purgeFailed'))
   }
 }

@@ -287,7 +287,7 @@ watch(
     const sel = currentSelection.value
     if (failed && sel) {
       void tryAutoRecoverByReload(sel).catch((error: unknown) => {
-        console.warn('Failed to recover lightbox image:', error)
+        console.warn('[gallery:lightbox] Failed to recover lightbox image:', error)
       })
     }
   }

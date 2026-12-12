@@ -90,7 +90,7 @@ export function useVisibleAssetTags() {
         }
       } catch (error) {
         // 标签胶囊是增强展示，请求失败不阻断图库主体。
-        console.warn('Failed to load visible gallery tags:', error)
+        console.warn('[gallery] Failed to load visible gallery tags:', error)
       } finally {
         batch.forEach((assetId) => inFlightTagAssetIds.delete(assetId))
         if (!disposed && requestVersion !== store.assetTagsVersion) {
@@ -121,7 +121,7 @@ export function useVisibleAssetTags() {
         }
       } catch (error) {
         // 染色码角标是增强展示，失败不影响图库主体浏览。
-        console.warn('Failed to load visible Infinity Nikki dye code badges:', error)
+        console.warn('[gallery] Failed to load visible Infinity Nikki dye code badges:', error)
       } finally {
         batch.forEach((assetId) => inFlightDyeCodeAssetIds.delete(assetId))
       }

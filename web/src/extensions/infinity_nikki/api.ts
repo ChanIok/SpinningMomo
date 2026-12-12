@@ -22,22 +22,7 @@ let mapConfigPromise: Promise<InfinityNikkiMapConfig> | null = null
 export async function queryPhotoMapPoints(
   params: QueryPhotoMapPointsParams
 ): Promise<PhotoMapPoint[]> {
-  try {
-    const result = await call<PhotoMapPoint[]>(
-      'extensions.infinityNikki.queryPhotoMapPoints',
-      params
-    )
-
-    console.log('🗺️ 查询地图点位成功:', {
-      count: result.length,
-      filters: params.filters,
-    })
-
-    return result
-  } catch (error) {
-    console.error('Failed to query photo map points:', error)
-    throw error
-  }
+  return call<PhotoMapPoint[]>('extensions.infinityNikki.queryPhotoMapPoints', params)
 }
 
 export async function getInfinityNikkiMapConfig(): Promise<InfinityNikkiMapConfig> {
@@ -54,7 +39,7 @@ export async function getInfinityNikkiMapConfig(): Promise<InfinityNikkiMapConfi
       return result
     })
     .catch((error) => {
-      console.error('Failed to get Infinity Nikki map config:', error)
+      console.error('[ext:nikki] Failed to get map config:', error)
       throw error
     })
     .finally(() => {
@@ -65,16 +50,9 @@ export async function getInfinityNikkiMapConfig(): Promise<InfinityNikkiMapConfi
 }
 
 export async function getInfinityNikkiDetails(assetId: number): Promise<InfinityNikkiDetails> {
-  try {
-    const result = await call<InfinityNikkiDetails>('extensions.infinityNikki.getDetails', {
-      assetId,
-    })
-
-    return result
-  } catch (error) {
-    console.error('Failed to get Infinity Nikki details:', error)
-    throw error
-  }
+  return call<InfinityNikkiDetails>('extensions.infinityNikki.getDetails', {
+    assetId,
+  })
 }
 
 export async function getDyeCodeAssetIds(params: GetDyeCodeAssetIdsParams): Promise<number[]> {
@@ -94,7 +72,7 @@ export async function getInfinityNikkiMetadataNames(
     )
     return result
   } catch (error) {
-    console.error('Failed to get Infinity Nikki metadata names:', error)
+    console.error('[ext:nikki] Failed to get metadata names:', error)
     // 该接口用于“增强展示”，失败时返回空映射，让 UI 自动回退原始 ID。
     return {}
   }
@@ -108,7 +86,7 @@ export async function setInfinityNikkiUserRecord(
 
     return result
   } catch (error) {
-    console.error('Failed to set Infinity Nikki user record:', error)
+    console.error('[ext:nikki] Failed to set user record:', error)
     throw error
   }
 }
@@ -124,7 +102,7 @@ export async function previewInfinityNikkiSameOutfitDyeCodeFill(
 
     return result
   } catch (error) {
-    console.error('Failed to preview Infinity Nikki same outfit and dye fill:', error)
+    console.error('[ext:nikki] Failed to preview same-outfit dye fill:', error)
     throw error
   }
 }
@@ -140,7 +118,7 @@ export async function fillInfinityNikkiSameOutfitDyeCode(
 
     return result
   } catch (error) {
-    console.error('Failed to fill Infinity Nikki same outfit and dye records:', error)
+    console.error('[ext:nikki] Failed to fill same-outfit dye records:', error)
     throw error
   }
 }
@@ -153,7 +131,7 @@ export async function setInfinityNikkiWorldRecord(
 
     return result
   } catch (error) {
-    console.error('Failed to set Infinity Nikki world record:', error)
+    console.error('[ext:nikki] Failed to set world record:', error)
     throw error
   }
 }

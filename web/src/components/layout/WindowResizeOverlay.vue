@@ -4,14 +4,7 @@ import { isWebView } from '@/core/env'
 import { call, off, on } from '@/core/rpc'
 
 type ResizeEdge =
-  | 'top'
-  | 'right'
-  | 'bottom'
-  | 'left'
-  | 'topLeft'
-  | 'topRight'
-  | 'bottomLeft'
-  | 'bottomRight'
+  'top' | 'right' | 'bottom' | 'left' | 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight'
 
 type ResizeHandle = {
   edge: ResizeEdge
@@ -86,7 +79,7 @@ onMounted(() => {
       applyWindowState(state)
     })
     .catch((error) => {
-      console.error('Failed to get initial window state:', error)
+      console.error('[window] Failed to get initial window state:', error)
     })
 })
 

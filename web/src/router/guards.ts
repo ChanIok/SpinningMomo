@@ -58,13 +58,8 @@ export function setupRouterGuards(router: Router) {
     }
   })
 
-  router.afterEach((to, from) => {
-    // 路由切换后的逻辑，如埋点统计等
-    console.log(`导航从 ${from.path} 到 ${to.path}`)
-  })
-
   router.onError((error) => {
-    console.error('路由错误:', error)
+    console.error('[router] Navigation error:', error)
     // 可以在这里添加错误处理逻辑，如跳转到错误页面
   })
 }

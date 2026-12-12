@@ -106,7 +106,7 @@ const handleSurfaceOpacityChange = async (val: number[] | undefined) => {
   try {
     await updateSurfaceOpacity(val[0]!)
   } catch (error) {
-    console.error('Failed to update surface opacity:', error)
+    console.error('[settings] Failed to update surface opacity:', error)
   }
 }
 
@@ -115,7 +115,7 @@ const handleBackgroundOpacityChange = async (val: number[] | undefined) => {
   try {
     await updateBackgroundOpacity(val[0]!)
   } catch (error) {
-    console.error('Failed to update background opacity:', error)
+    console.error('[settings] Failed to update background opacity:', error)
   }
 }
 
@@ -124,7 +124,7 @@ const handleBackgroundBlurAmountChange = async (val: number[] | undefined) => {
   try {
     await updateBackgroundBlur(val[0]!)
   } catch (error) {
-    console.error('Failed to update background blur amount:', error)
+    console.error('[settings] Failed to update background blur amount:', error)
   }
 }
 
@@ -133,7 +133,7 @@ const handleOverlayOpacityChange = async (val: number[] | undefined) => {
   try {
     await updateOverlayOpacity(val[0]!)
   } catch (error) {
-    console.error('Failed to update overlay opacity:', error)
+    console.error('[settings] Failed to update overlay opacity:', error)
   }
 }
 
@@ -141,7 +141,7 @@ const handleOverlayPaletteChange = async (palette: OverlayPalette) => {
   try {
     await updateOverlayPalette(palette)
   } catch (error) {
-    console.error('Failed to update overlay palette:', error)
+    console.error('[settings] Failed to update overlay palette:', error)
   }
 }
 
@@ -149,7 +149,7 @@ const handleOverlayPresetApply = async (preset: OverlayPalettePreset) => {
   try {
     await applyOverlayPalettePreset(preset)
   } catch (error) {
-    console.error('Failed to apply overlay palette preset:', error)
+    console.error('[settings] Failed to apply overlay palette preset:', error)
   }
 }
 
@@ -160,7 +160,7 @@ const handleOverlaySampleFromWallpaper = async () => {
   try {
     await applyWallpaperAnalysis(imageFileName)
   } catch (error) {
-    console.error('Failed to sample overlay palette from wallpaper:', error)
+    console.error('[settings] Failed to sample overlay palette from wallpaper:', error)
   }
 }
 
@@ -168,7 +168,7 @@ const handleThemeChange = async (themeMode: string) => {
   try {
     await setTheme(themeMode as WebThemeMode)
   } catch (error) {
-    console.error('Failed to update theme:', error)
+    console.error('[settings] Failed to update theme:', error)
   }
 }
 
@@ -178,7 +178,7 @@ const handleCustomCssBlur = async () => {
   try {
     await updateCustomCss(next)
   } catch (error) {
-    console.error('Failed to update custom CSS:', error)
+    console.error('[settings] Failed to update custom CSS:', error)
   }
 }
 
@@ -196,7 +196,7 @@ const handlePrimaryColorCommit = async (primaryColor: string) => {
     const persistedColor = appSettings.value.ui.background.primaryColor
     primaryColorDraft.value = persistedColor
     applyPrimaryColorToDocument(persistedColor, appSettings.value.ui.webTheme.mode)
-    console.error('Failed to update primary color:', error)
+    console.error('[settings] Failed to update primary color:', error)
   }
 }
 
@@ -211,7 +211,7 @@ const handleWebViewTransparentBackgroundChange = async (enabled: boolean) => {
   try {
     await updateWebViewTransparentBackground(enabled)
   } catch (error) {
-    console.error('Failed to update WebView transparent background setting:', error)
+    console.error('[settings] Failed to update WebView transparent background setting:', error)
   }
 }
 
@@ -219,7 +219,7 @@ const handleMenuBlurChange = async (enabled: boolean) => {
   try {
     await updateMenuBlur(enabled)
   } catch (error) {
-    console.error('Failed to update menu blur setting:', error)
+    console.error('[settings] Failed to update menu blur setting:', error)
   }
 }
 
@@ -227,7 +227,7 @@ const handleEnableRoundedCornersChange = async (enabled: boolean) => {
   try {
     await updateEnableRoundedCorners(enabled)
   } catch (error) {
-    console.error('Failed to update enable rounded corners setting:', error)
+    console.error('[settings] Failed to update enable rounded corners setting:', error)
   }
 }
 
@@ -235,7 +235,7 @@ const handleEnableAnimationsChange = async (enabled: boolean) => {
   try {
     await updateEnableAnimations(enabled)
   } catch (error) {
-    console.error('Failed to update interface animations setting:', error)
+    console.error('[settings] Failed to update interface animations setting:', error)
   }
 }
 

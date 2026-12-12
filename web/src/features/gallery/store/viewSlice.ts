@@ -71,7 +71,6 @@ export function createViewSlice(args: ViewSliceArgs) {
     const range = getViewSizeRange()
     const validSize = clampViewSize(size, range)
     view.value.size = validSize
-    console.log('📏 视图大小调整:', validSize, 'px')
   }
 
   function setDateGrouping(grouping: DateGrouping) {
@@ -82,7 +81,6 @@ export function createViewSlice(args: ViewSliceArgs) {
     const range = getViewSizeRange()
     const validSize = sliderToSize(sliderPosition, range)
     view.value.size = validSize
-    console.log('📏 视图大小调整:', validSize, 'px (slider:', sliderPosition, '%)')
   }
 
   function getSliderPosition(): number {

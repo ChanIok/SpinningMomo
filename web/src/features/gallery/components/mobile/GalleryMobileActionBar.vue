@@ -178,7 +178,7 @@ async function refreshBatchRatingSummary(assetIds: number[]) {
   } catch (error) {
     if (requestVersion === batchRatingSummaryRequestVersion) {
       batchRatingSummary.value = undefined
-      console.warn('Failed to load mobile gallery rating summary:', error)
+      console.warn('[gallery] Failed to load mobile gallery rating summary:', error)
     }
   }
 }
@@ -312,7 +312,7 @@ async function openTagSheet() {
     const summary = await galleryApi.getBatchSelectionSummary(assetIds)
     tagIds.value = summary.commonTags.map((tag) => tag.id)
   } catch (error) {
-    console.error('Failed to load mobile gallery tags:', error)
+    console.error('[gallery] Failed to load mobile gallery tags:', error)
     tagIds.value = []
   }
 }
@@ -334,7 +334,7 @@ async function handleTagToggle(tagId: number) {
       tagIds.value = [...tagIds.value, tagId]
     }
   } catch (error) {
-    console.error('Failed to update mobile gallery tag:', error)
+    console.error('[gallery] Failed to update mobile gallery tag:', error)
   } finally {
     isTogglingTag.value = false
   }

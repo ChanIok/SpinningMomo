@@ -760,7 +760,10 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
         if (isSessionInteractive()) schedule()
       })
       workerPool.setOnFatalError((error) => {
-        console.warn('Lightbox tile worker unavailable, falling back to <img>:', error)
+        console.warn(
+          '[gallery:lightbox] Lightbox tile worker unavailable, falling back to <img>:',
+          error
+        )
         workerFatalUnavailable = true
         enterGlobalFallback()
       })
@@ -882,11 +885,11 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       .catch((error: unknown) => {
         if (job.cancelled) return
         if (currentSelection.value?.url === url) {
-          console.warn('Failed to decode lightbox L1 image:', error)
+          console.warn('[gallery:lightbox] Failed to decode lightbox L1 image:', error)
           l1FailedForEpoch = true
           syncCurrentFrame()
         } else if (isCompareMode.value && getForegroundUrlSet().has(url)) {
-          console.warn('Failed to decode lightbox compare L1 image:', error)
+          console.warn('[gallery:lightbox] Failed to decode lightbox compare L1 image:', error)
           failedCompareL1Urls.add(url)
           bumpCacheVersion()
         } else {
@@ -1021,7 +1024,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
         surface.releaseTiles(tiles, contextGeneration)
         if (wasAlreadyCancelled) return
         if (isJobStillRelevant()) {
-          console.warn('Failed to load lightbox L2 tiles:', error)
+          console.warn('[gallery:lightbox] Failed to load lightbox L2 tiles:', error)
           if (expectedEpoch !== null) {
             l2FailedForEpoch = true
             syncCurrentFrame()
@@ -1060,7 +1063,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     void galleryData
       .ensureIndexesLoaded(unloadedIndexes)
       .catch((error: unknown) => {
-        console.warn('Failed to load neighbor gallery page for lightbox:', error)
+        console.warn('[gallery:lightbox] Failed to load neighbor gallery page for lightbox:', error)
       })
       .finally(() => {
         for (const page of requestedPages) {
