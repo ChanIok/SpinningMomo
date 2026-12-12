@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Images } from '@lucide/vue'
+import { Images, LoaderCircle } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
@@ -28,7 +28,7 @@ import AssetInfinityNikkiDetails from '../infinity_nikki/AssetInfinityNikkiDetai
 import AssetHistogram from '../asset/AssetHistogram.vue'
 import AssetReviewControls from '../asset/AssetReviewControls.vue'
 import TagSelectorPopover from '../tags/TagSelectorPopover.vue'
-import type { Asset, AssetMainColor, FolderTreeNode, Tag, TagTreeNode } from '../../types'
+import type { Asset, AssetMainColor, FolderTreeNode, TagTreeNode } from '../../types'
 import type { InfinityNikkiDetails } from '@/extensions/infinity_nikki/types'
 
 const store = useGalleryStore()
@@ -69,7 +69,7 @@ function findTagById(nodes: TagTreeNode[], id: number): TagTreeNode | null {
   return null
 }
 
-// Store 只保存详情焦点身份；详情对象始终从当前树/查询缓存派生，避免维护第二份资产数据。
+// Store 只保存详情焦点身份，详情对象从当前树和查询缓存派生。
 const currentFolder = computed(() => {
   const focus = detailsFocus.value
   if (focus.type !== 'folder') {
@@ -100,13 +100,23 @@ const isRootFolderSummary = computed(() => currentFolder.value?.id === -1)
 const rootFolderCount = computed(() => store.folders.length)
 const rootFolderAssetTotalCount = computed(() => store.foldersAssetTotalCount)
 
-const activeAsset = computed(() => {
+const focusedAssetId = computed(() => {
   const focus = detailsFocus.value
-  return focus.type === 'asset' ? findLoadedAssetById(focus.assetId) : null
+  return focus.type === 'asset' ? focus.assetId : undefined
 })
-const activeAssetId = computed(() => activeAsset.value?.id)
 
-let assetDetailsRequestToken = 0
+const activeAsset = computed<Asset | null>((previous) => {
+  const id = focusedAssetId.value
+  if (id === undefined) return null
+
+  const asset = findLoadedAssetById(id)
+  if (asset) return asset
+
+  // 新布局先于完整分页就绪。只在刷新期间沿用同一焦点的展示对象，不跨资产复用。
+  return store.queryStatus === 'refreshing' && previous?.id === id ? previous : null
+})
+
+let mainColorsRequestToken = 0
 let infinityNikkiRequestToken = 0
 
 // 使用gallery数据composable
@@ -211,8 +221,11 @@ const infinityNikkiEnabled = computed(
   () => settingsStore.appSettings.extensions.infinityNikki.enable
 )
 
-// 资产标签状态
-const assetTags = ref<Tag[]>([])
+// 标签按资产 ID 缓存，生命周期与结果分页无关。
+const assetTags = computed(() => {
+  const id = focusedAssetId.value
+  return id === undefined ? [] : (store.assetTagsById.get(id) ?? [])
+})
 const assetMainColors = ref<AssetMainColor[]>([])
 const infinityNikkiDetailsSnapshot = ref<{
   assetId: number
@@ -291,71 +304,73 @@ async function reloadBatchSummary() {
   }
 }
 
-// 资产切换时保留上一份异步详情，等当前资产结果返回后再替换，避免详情布局跳动。
 watch(
-  activeAssetId,
-  async () => {
-    const asset = activeAsset.value
-    const requestToken = ++assetDetailsRequestToken
-    infinityNikkiRequestToken += 1
+  [focusedAssetId, () => store.assetTagsVersion],
+  async ([assetId, version]) => {
+    if (assetId === undefined || store.loadedAssetTagIds.has(assetId)) return
 
-    if (!asset) {
-      assetTags.value = []
+    try {
+      const tags = await getAssetTags(assetId)
+      if (focusedAssetId.value === assetId && store.assetTagsVersion === version) {
+        store.setAssetTagsForAssets([assetId], { [assetId]: tags })
+      }
+    } catch (error) {
+      console.error('Failed to load asset tags:', error)
+    }
+  },
+  { immediate: true }
+)
+
+// 区分分页未就绪（undefined）和已就绪但没有哈希（null）。
+const assetHash = computed(() => {
+  const asset = activeAsset.value
+  return asset ? (asset.hash ?? null) : undefined
+})
+
+// 同一图片重新分页不影响异步详情；文件内容变化时仍需更新。
+watch(
+  [focusedAssetId, assetHash],
+  async ([assetId, hash]) => {
+    const requestToken = ++mainColorsRequestToken
+    if (assetId === undefined || hash === undefined) {
       assetMainColors.value = []
-      infinityNikkiDetailsSnapshot.value = null
       return
     }
 
-    // 优先同步使用 Store 中的标签缓存，0ms 瞬间就位，彻底消除切图时的 DOM 位移跳动
-    const cachedTags = store.assetTagsById.get(asset.id)
-    if (cachedTags !== undefined) {
-      assetTags.value = cachedTags
-    }
-
     try {
-      const fetchTagsPromise = cachedTags === undefined ? getAssetTags(asset.id) : null
-      const [tags, mainColors] = await Promise.all([fetchTagsPromise, getAssetMainColors(asset.id)])
-      if (requestToken !== assetDetailsRequestToken || activeAsset.value?.id !== asset.id) {
-        return
+      const mainColors = await getAssetMainColors(assetId)
+      if (requestToken === mainColorsRequestToken && focusedAssetId.value === assetId) {
+        assetMainColors.value = mainColors
       }
-
-      if (tags !== null) {
-        assetTags.value = tags
-        store.setAssetTagsForAssets([asset.id], { [asset.id]: tags })
-      }
-      assetMainColors.value = mainColors
     } catch (error) {
-      if (requestToken !== assetDetailsRequestToken) {
-        return
-      }
+      if (requestToken !== mainColorsRequestToken) return
       assetMainColors.value = []
-      console.error('Failed to load asset details:', error)
+      console.error('Failed to load asset main colors:', error)
     }
   },
   { immediate: true }
 )
 
 watch(
-  [activeAssetId, infinityNikkiEnabled],
-  async ([assetId, nikkiEnabled]) => {
-    const asset = activeAsset.value
+  [focusedAssetId, infinityNikkiEnabled, assetHash],
+  async ([assetId, nikkiEnabled, hash]) => {
     const requestToken = ++infinityNikkiRequestToken
-    if (assetId === undefined || !asset || !nikkiEnabled) {
+    if (assetId === undefined || hash === undefined || !nikkiEnabled) {
       infinityNikkiDetailsSnapshot.value = null
       return
     }
 
     // 加载期间保留带资产身份的详情快照；新结果就绪后整体替换，避免先收起再展开。
     try {
-      const details = await getInfinityNikkiDetails(asset.id)
+      const details = await getInfinityNikkiDetails(assetId)
       if (
         requestToken !== infinityNikkiRequestToken ||
-        activeAsset.value?.id !== asset.id ||
+        focusedAssetId.value !== assetId ||
         !infinityNikkiEnabled.value
       ) {
         return
       }
-      infinityNikkiDetailsSnapshot.value = { assetId: asset.id, details }
+      infinityNikkiDetailsSnapshot.value = { assetId, details }
     } catch (error) {
       if (requestToken === infinityNikkiRequestToken) {
         console.error('Failed to load Infinity Nikki details:', error)
@@ -367,34 +382,12 @@ watch(
 )
 
 watch(
-  () => store.assetTagsVersion,
-  async () => {
-    if (detailsFocus.value.type === 'batch') {
-      try {
-        await reloadBatchSummary()
-      } catch (error) {
-        console.error('Failed to reload batch summary:', error)
-      }
-      return
+  [focusedAssetId, () => activeAsset.value?.description],
+  ([id, description], [previousId, previousDescription]) => {
+    // 同一图片只同步未修改的描述，后台刷新不能覆盖正在编辑的草稿。
+    if (id !== previousId || assetDescriptionDraft.value === (previousDescription ?? '')) {
+      assetDescriptionDraft.value = description ?? ''
     }
-
-    if (!activeAsset.value) {
-      return
-    }
-
-    try {
-      // 右键菜单/快捷键会在详情面板外修改标签，这里只负责把当前焦点项补刷回来。
-      await reloadActiveAssetTags()
-    } catch (error) {
-      console.error('Failed to reload active asset tags:', error)
-    }
-  }
-)
-
-watch(
-  () => activeAsset.value?.id,
-  () => {
-    assetDescriptionDraft.value = activeAsset.value?.description ?? ''
   },
   { immediate: true }
 )
@@ -421,6 +414,7 @@ watch(
   () => ({
     type: detailsFocus.value.type,
     selectedIds: Array.from(store.selection.selectedIds),
+    tagsVersion: store.assetTagsVersion,
   }),
   async ({ type, selectedIds }) => {
     if (type !== 'batch' || selectedIds.length === 0) {
@@ -432,26 +426,6 @@ watch(
   },
   { immediate: true }
 )
-
-async function reloadActiveAssetTags() {
-  if (!activeAsset.value) {
-    assetTags.value = []
-    return
-  }
-
-  const assetId = activeAsset.value.id
-  const cachedTags = store.assetTagsById.get(assetId)
-  if (cachedTags !== undefined) {
-    assetTags.value = cachedTags
-    return
-  }
-
-  const tags = await getAssetTags(assetId)
-  if (activeAsset.value?.id === assetId) {
-    assetTags.value = tags
-    store.setAssetTagsForAssets([assetId], { [assetId]: tags })
-  }
-}
 
 // Popover 状态
 const showTagSelector = ref(false)
@@ -482,7 +456,6 @@ async function handleRemoveTag(tagId: number) {
     })
 
     store.removeTagsFromAssetMap([assetId], [tagId])
-    assetTags.value = assetTags.value.filter((tag) => tag.id !== tagId)
     await assetActions.refreshTagViewsAfterMutation([tagId])
   } catch (error) {
     console.error('Failed to remove tag:', error)
@@ -503,7 +476,6 @@ async function handleToggleTag(tagId: number) {
         tagIds: [tagId],
       })
       store.removeTagsFromAssetMap([assetId], [tagId])
-      assetTags.value = assetTags.value.filter((tag) => tag.id !== tagId)
     } else {
       await addTagsToAsset({
         assetId,
@@ -512,7 +484,6 @@ async function handleToggleTag(tagId: number) {
       const tagNode = findTagById(store.tags, tagId)
       if (tagNode) {
         store.addTagsToAssetMap([assetId], [tagNode])
-        assetTags.value = [...assetTags.value, tagNode]
       }
     }
 
@@ -581,6 +552,7 @@ async function handleAssetDescriptionCommit() {
     return
   }
 
+  const assetId = activeAsset.value.id
   const normalizedDescription = assetDescriptionDraft.value.trim()
   const currentDescription = (activeAsset.value.description ?? '').trim()
   assetDescriptionDraft.value = normalizedDescription
@@ -593,13 +565,13 @@ async function handleAssetDescriptionCommit() {
 
   try {
     await updateAssetDescription({
-      assetId: activeAsset.value.id,
+      assetId,
       description: normalizedDescription || undefined,
     })
 
-    store.patchAssetDescription(activeAsset.value.id, normalizedDescription || undefined)
+    store.patchAssetDescription(assetId, normalizedDescription || undefined)
   } catch (error) {
-    resetAssetDescriptionDraft()
+    if (focusedAssetId.value === assetId) resetAssetDescriptionDraft()
     const message = error instanceof Error ? error.message : String(error)
     toast.error(t('gallery.details.asset.updateDescriptionFailed'), {
       description: message,
@@ -717,13 +689,20 @@ async function handleCopyColorHex(color: AssetMainColor) {
 </script>
 
 <template>
-  <!-- 空状态：无选中内容时全高居中展示，不被滚动容器包裹 -->
+  <!-- 已有图片焦点但还没有可展示的对象时，不能提示用户重新选择。 -->
   <div
     v-if="!hasDetails"
     data-gallery-keyboard-scope="details"
     class="flex h-full w-full items-center justify-center p-4"
   >
-    <div class="text-center text-muted-foreground">
+    <div v-if="focusedAssetId !== undefined" class="text-center text-sm text-muted-foreground">
+      <LoaderCircle
+        v-if="store.queryStatus === 'loading' || store.queryStatus === 'refreshing'"
+        class="size-5 animate-spin"
+      />
+      <p v-else>{{ store.error ?? t('gallery.query.loadFailed') }}</p>
+    </div>
+    <div v-else class="text-center text-muted-foreground">
       <Images class="mx-auto mb-4 size-12 stroke-[1.5] opacity-50" />
       <p class="text-sm">{{ t('gallery.details.empty') }}</p>
     </div>

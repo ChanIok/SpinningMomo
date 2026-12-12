@@ -3,7 +3,7 @@ import { useI18n } from '@/composables/useI18n'
 import { useGalleryStore } from '../store'
 import { isGalleryLightboxOverlay, useGalleryOverlayHistory } from './useGalleryOverlayHistory'
 import { galleryApi } from '../api'
-import type { Asset, AssetLayoutMetaItem, ScanAssetsParams } from '../types'
+import type { Asset, AssetLayoutMetaItem, DetailsPanelFocus, ScanAssetsParams } from '../types'
 import {
   hasAttributeAssetFilter,
   toDimensionFilterScope,
@@ -137,17 +137,6 @@ export function useGalleryData() {
     store.setDateFilterBuckets(target.scopeKey, buckets, error)
   }
 
-  function findLoadedAssetById(assetId: number) {
-    for (const pageAssets of store.paginatedAssets.values()) {
-      const asset = pageAssets.find((item) => item.id === assetId)
-      if (asset) {
-        return asset
-      }
-    }
-
-    return undefined
-  }
-
   function getAnchorPageNumber() {
     const startIndex = store.visibleRange.startIndex
     if (startIndex === undefined || startIndex < 0) {
@@ -183,7 +172,7 @@ export function useGalleryData() {
     return pages.length > 0 ? pages : [1]
   }
 
-  async function queryAssetPage(pageNum: number, activeAssetId?: number) {
+  async function queryAssetPage(pageNum: number, activeAssetId?: number, perPage = store.perPage) {
     const filters = toQueryAssetsFilters(store.filter, store.includeSubfolders)
 
     return galleryApi.queryAssets({
@@ -192,7 +181,7 @@ export function useGalleryData() {
       sortOrder: store.sortOrder,
       activeAssetId,
       page: pageNum,
-      perPage: store.perPage,
+      perPage,
     })
   }
 
@@ -248,21 +237,39 @@ export function useGalleryData() {
   }
 
   // 在筛选结果刷新后，用 activeAssetId 将当前位置重建到新的结果集上。
-  async function reconcileActiveAsset(activeAssetIndex?: number, requestVersion?: number) {
-    if (requestVersion !== undefined && !store.isQueryVersionCurrent(requestVersion)) {
-      return
-    }
-
+  async function reconcileActiveAsset(
+    requestVersion: number,
+    listPosition?: { assetId: number | undefined; index: number | undefined }
+  ) {
     const activeAssetId = store.selection.activeAssetId
     if (activeAssetId === undefined) {
       return
     }
 
+    // 取消选中后可能仍保留键盘导航的 activeAssetId，异步交接还需确认详情焦点未变。
+    const focus = store.detailsPanel
+    const isCurrentFocus = () =>
+      store.isQueryVersionCurrent(requestVersion) &&
+      store.selection.activeAssetId === activeAssetId &&
+      store.detailsPanel === focus
+
+    let activeAssetIndex: number | undefined
+    if (!listPosition) {
+      const index = store.layoutMetaItems.findIndex((item) => item.id === activeAssetId)
+      activeAssetIndex = index >= 0 ? index : undefined
+    } else if (listPosition.assetId === activeAssetId) {
+      activeAssetIndex = listPosition.index
+    } else if (store.totalCount > 0) {
+      // 列表请求在途时用户改选了图片，旧索引不再适用。只查询新焦点的位置。
+      const response = await queryAssetPage(1, activeAssetId, 1)
+      if (!isCurrentFocus()) return
+      activeAssetIndex = response.activeAssetIndex
+    }
+
     // 资产详情/暗房是当前查询结果集的连续浏览器：当前资产消失时，落到同索引的新资产。
     if (activeAssetIndex === undefined) {
-      const detailsTracksActiveAsset =
-        store.detailsPanel.type === 'asset' && store.detailsPanel.assetId === activeAssetId
-      const detailsTracksSelection = detailsTracksActiveAsset || store.detailsPanel.type === 'batch'
+      const detailsTracksSelection =
+        (focus.type === 'asset' && focus.assetId === activeAssetId) || focus.type === 'batch'
       const shouldRestoreAdjacentFocus = store.lightbox.isOpen || detailsTracksSelection
 
       if (shouldRestoreAdjacentFocus && store.totalCount > 0) {
@@ -270,9 +277,7 @@ export function useGalleryData() {
         const targetPage = Math.floor(targetIndex / store.perPage) + 1
         if (!store.isPageLoaded(targetPage)) {
           await loadPage(targetPage)
-          if (requestVersion !== undefined && !store.isQueryVersionCurrent(requestVersion)) {
-            return
-          }
+          if (!isCurrentFocus()) return
         }
 
         const targetAsset = store.getAssetAt(targetIndex)
@@ -309,35 +314,35 @@ export function useGalleryData() {
     const targetPage = Math.floor(activeAssetIndex / store.perPage) + 1
     if (!store.isPageLoaded(targetPage)) {
       await loadPage(targetPage)
-      if (requestVersion !== undefined && !store.isQueryVersionCurrent(requestVersion)) {
-        return
-      }
+      if (!isCurrentFocus()) return
     }
 
-    const loadedActiveAsset = findLoadedAssetById(activeAssetId)
-    if (
-      loadedActiveAsset &&
-      store.detailsPanel.type === 'asset' &&
-      store.detailsPanel.assetId === loadedActiveAsset.id
-    ) {
-      store.setDetailsFocus({ type: 'asset', assetId: loadedActiveAsset.id })
-    }
-
-    if (store.lightbox.isOpen && loadedActiveAsset) {
-      store.replaceSelection([loadedActiveAsset.id])
+    // 分页就绪后详情会自动读到新对象，无需重设同一焦点。
+    if (store.lightbox.isOpen && store.getAssetAt(activeAssetIndex)?.id === activeAssetId) {
+      store.replaceSelection([activeAssetId])
       store.setSelectionAnchor(activeAssetIndex)
-      store.setDetailsFocus({ type: 'asset', assetId: loadedActiveAsset.id })
+      if (focus.type !== 'asset' || focus.assetId !== activeAssetId) {
+        store.setDetailsFocus({ type: 'asset', assetId: activeAssetId })
+      }
     }
   }
 
   /**
    * 桌面端保留原有的资源管理器式初始聚焦；紧凑布局必须从未选择的浏览态开始。
    */
-  function tryFocusFirstResultWhenDetailsEmpty(requestVersion: number) {
+  function tryFocusFirstResultWhenDetailsEmpty(
+    requestVersion: number,
+    initialFocus: DetailsPanelFocus
+  ) {
     if (store.isCompactWindow || !store.isQueryVersionCurrent(requestVersion)) {
       return
     }
-    if (store.totalCount <= 0 || store.detailsPanel.type !== 'none') {
+    // 等待首屏时用户主动取消选择，也不能自动选回第一张。
+    if (
+      store.totalCount <= 0 ||
+      store.detailsPanel !== initialFocus ||
+      initialFocus.type !== 'none'
+    ) {
       return
     }
     if (store.selection.activeAssetId !== undefined || store.selectedCount > 0) {
@@ -364,30 +369,21 @@ export function useGalleryData() {
     })
   }
 
-  function findActiveIndexInLayoutMeta(items: readonly AssetLayoutMetaItem[]): number | undefined {
-    const activeAssetId = store.selection.activeAssetId
-    if (activeAssetId === undefined) {
-      return undefined
-    }
-
-    const index = items.findIndex((item) => item.id === activeAssetId)
-    return index >= 0 ? index : undefined
-  }
-
   // 画布渲染只依赖 layoutMeta；上屏后静默预热可见页/第 1 页，点选或开暗房可直接命中。
   function preheatCanvasPages(
     totalCount: number,
     requestVersion: number,
-    preserveVisibleRange: boolean
+    preserveVisibleRange: boolean,
+    initialFocus = store.detailsPanel
   ) {
-    if (totalCount <= 0) {
+    if (totalCount <= 0 || !store.isQueryVersionCurrent(requestVersion)) {
       return
     }
 
     const pagesToPreheat = preserveVisibleRange ? getVisiblePageNumbers(totalCount) : [1]
     void Promise.all(pagesToPreheat.map((pageNum) => loadPage(pageNum)))
       .then(() => {
-        tryFocusFirstResultWhenDetailsEmpty(requestVersion)
+        tryFocusFirstResultWhenDetailsEmpty(requestVersion, initialFocus)
       })
       .catch((error) => {
         console.warn('Failed to preheat gallery asset page:', error)
@@ -446,6 +442,7 @@ export function useGalleryData() {
     preserveVisibleRange?: boolean
   } = {}) {
     const requestVersion = store.beginQueryRefresh()
+    const initialFocus = store.detailsPanel
 
     try {
       store.setError(null)
@@ -464,14 +461,13 @@ export function useGalleryData() {
         const pageNum = preserveVisibleRange
           ? Math.max(1, Math.min(getAnchorPageNumber(), maxPage))
           : 1
-        const activeAssetIndex = findActiveIndexInLayoutMeta(layoutMetaResponse.items)
 
         store.clearTimelineData()
         store.setPagination(totalCount, pageNum, pageNum < maxPage)
         store.setLayoutMetaItems(layoutMetaResponse.items)
         store.replacePaginatedAssets(new Map())
-        await reconcileActiveAsset(activeAssetIndex, requestVersion)
-        preheatCanvasPages(totalCount, requestVersion, preserveVisibleRange)
+        await reconcileActiveAsset(requestVersion)
+        preheatCanvasPages(totalCount, requestVersion, preserveVisibleRange, initialFocus)
 
         console.log('📊 加载完成(画布):', {
           totalCount,
@@ -481,7 +477,8 @@ export function useGalleryData() {
       }
 
       let pageNum = preserveVisibleRange ? getAnchorPageNumber() : 1
-      let response = await queryAssetPage(pageNum, store.selection.activeAssetId)
+      const activeAssetId = store.selection.activeAssetId
+      let response = await queryAssetPage(pageNum, activeAssetId)
 
       if (!store.isQueryVersionCurrent(requestVersion)) {
         return
@@ -490,7 +487,7 @@ export function useGalleryData() {
       const maxPage = Math.max(1, Math.ceil(response.totalCount / store.perPage))
       if (response.totalCount > 0 && pageNum > maxPage) {
         pageNum = maxPage
-        response = await queryAssetPage(pageNum, store.selection.activeAssetId)
+        response = await queryAssetPage(pageNum, activeAssetId)
         if (!store.isQueryVersionCurrent(requestVersion)) {
           return
         }
@@ -509,8 +506,11 @@ export function useGalleryData() {
       store.setPagination(response.totalCount, pageNum, pageNum < maxPage)
       store.clearLayoutMetaItems()
       store.replacePaginatedAssets(pages)
-      await reconcileActiveAsset(response.activeAssetIndex, requestVersion)
-      tryFocusFirstResultWhenDetailsEmpty(requestVersion)
+      await reconcileActiveAsset(requestVersion, {
+        assetId: activeAssetId,
+        index: response.activeAssetIndex,
+      })
+      tryFocusFirstResultWhenDetailsEmpty(requestVersion, initialFocus)
 
       console.log('📊 加载完成(列表):', {
         totalCount: response.totalCount,
@@ -518,6 +518,7 @@ export function useGalleryData() {
         perPage: store.perPage,
       })
     } catch (error) {
+      if (!store.isQueryVersionCurrent(requestVersion)) return
       console.error('加载失败:', error)
       store.setError(t('gallery.query.loadFailed'))
     } finally {
@@ -533,6 +534,7 @@ export function useGalleryData() {
     preserveVisibleRange?: boolean
   } = {}) {
     const requestVersion = store.beginQueryRefresh()
+    const initialFocus = store.detailsPanel
     const canReuseBucketsForDateFilter = !hasAttributeAssetFilter(store.filter)
     const sharedDateBucketsTarget = scheduleScopeMetaRefresh(
       refreshScopeMeta,
@@ -583,15 +585,14 @@ export function useGalleryData() {
         const pageNum = preserveVisibleRange
           ? Math.max(1, Math.min(getAnchorPageNumber(), maxPage))
           : 1
-        const activeAssetIndex = findActiveIndexInLayoutMeta(layoutMetaResponse.items)
 
         store.setTimelineBuckets(bucketsResponse.buckets)
         store.setTimelineTotalCount(totalCount)
         store.setPagination(totalCount, pageNum, pageNum < maxPage)
         store.setLayoutMetaItems(layoutMetaResponse.items)
         store.replacePaginatedAssets(new Map())
-        await reconcileActiveAsset(activeAssetIndex, requestVersion)
-        preheatCanvasPages(totalCount, requestVersion, preserveVisibleRange)
+        await reconcileActiveAsset(requestVersion)
+        preheatCanvasPages(totalCount, requestVersion, preserveVisibleRange, initialFocus)
 
         console.log('📅 时间线数据加载成功(画布):', {
           days: bucketsResponse.buckets.length,
@@ -622,8 +623,11 @@ export function useGalleryData() {
         store.setPagination(totalCount, 1, 1 < maxPage)
         store.clearLayoutMetaItems()
         store.replacePaginatedAssets(pages)
-        await reconcileActiveAsset(bucketsResponse.activeAssetIndex, requestVersion)
-        tryFocusFirstResultWhenDetailsEmpty(requestVersion)
+        await reconcileActiveAsset(requestVersion, {
+          assetId: bucketsParams.activeAssetId,
+          index: bucketsResponse.activeAssetIndex,
+        })
+        tryFocusFirstResultWhenDetailsEmpty(requestVersion, initialFocus)
 
         console.log('📅 时间线数据加载成功(列表):', {
           days: bucketsResponse.buckets.length,
@@ -653,8 +657,11 @@ export function useGalleryData() {
       store.setPagination(totalCount, pageNum, pageNum < maxPage)
       store.clearLayoutMetaItems()
       store.replacePaginatedAssets(pages)
-      await reconcileActiveAsset(bucketsResponse.activeAssetIndex, requestVersion)
-      tryFocusFirstResultWhenDetailsEmpty(requestVersion)
+      await reconcileActiveAsset(requestVersion, {
+        assetId: bucketsParams.activeAssetId,
+        index: bucketsResponse.activeAssetIndex,
+      })
+      tryFocusFirstResultWhenDetailsEmpty(requestVersion, initialFocus)
 
       console.log('📅 时间线数据加载成功(列表原位刷新):', {
         days: bucketsResponse.buckets.length,
@@ -662,6 +669,7 @@ export function useGalleryData() {
         loadedPages: [...pages.keys()],
       })
     } catch (error) {
+      if (!store.isQueryVersionCurrent(requestVersion)) return
       commitSharedDateFilterBuckets(
         sharedDateBucketsTarget,
         null,
