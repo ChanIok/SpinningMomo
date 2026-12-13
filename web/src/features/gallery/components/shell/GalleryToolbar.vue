@@ -450,7 +450,7 @@ function handleToolbarContextMenu(event: MouseEvent) {
                     </PopoverTrigger>
                     <PopoverContent align="start" class="w-72 p-3">
                       <div class="space-y-2">
-                        <p class="text-xs font-medium">
+                        <p class="text-sm font-medium">
                           {{ t('gallery.toolbar.filters.keyword') }}
                         </p>
                         <div class="relative">
@@ -459,7 +459,7 @@ function handleToolbarContextMenu(event: MouseEvent) {
                             :model-value="searchQuery"
                             @update:model-value="updateSearchQuery"
                             :placeholder="t('gallery.toolbar.search.placeholder')"
-                            class="h-8 pr-8 pl-9"
+                            class="h-8 pr-8 pl-9 text-xs md:text-xs"
                           />
                           <Button
                             v-if="searchQuery"
@@ -621,7 +621,7 @@ function handleToolbarContextMenu(event: MouseEvent) {
                     </PopoverTrigger>
                     <PopoverContent align="start" class="w-auto p-3">
                       <div class="w-[220px] space-y-3">
-                        <p class="text-xs font-medium">
+                        <p class="text-sm font-medium">
                           {{ t('gallery.toolbar.colorFilter.title') }}
                         </p>
 

@@ -131,7 +131,7 @@ onMounted(load)
   <div class="flex min-h-0 flex-1 flex-col gap-5">
     <!-- 1. 顶部标题与说明 -->
     <div>
-      <h3 class="text-base font-semibold text-foreground">
+      <h3 class="text-base font-medium text-foreground">
         {{ t('gallery.preferences.maintenance.title') }}
       </h3>
       <p class="mt-1 text-sm text-muted-foreground">

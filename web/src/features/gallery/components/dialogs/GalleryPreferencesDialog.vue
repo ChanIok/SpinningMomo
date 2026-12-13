@@ -132,7 +132,7 @@ watch(
         "
       >
         <div
-          class="text-xs font-semibold tracking-wider text-muted-foreground/70 uppercase"
+          class="text-xs font-medium tracking-wider text-muted-foreground/70 uppercase"
           :class="store.isCompactWindow ? 'sr-only' : 'px-3 pb-2.5'"
         >
           {{ t('gallery.preferences.title') }}
@@ -188,7 +188,7 @@ watch(
         >
           <div v-if="activeTab === 'view'" class="space-y-6">
             <div>
-              <h3 class="text-base font-semibold text-foreground">
+              <h3 class="text-base font-medium text-foreground">
                 {{ t('gallery.preferences.view.title') }}
               </h3>
               <p class="mt-1 text-sm text-muted-foreground">
@@ -312,7 +312,7 @@ watch(
 
           <div v-else-if="activeTab === 'deletion'" class="space-y-6">
             <div>
-              <h3 class="text-base font-semibold text-foreground">
+              <h3 class="text-base font-medium text-foreground">
                 {{ t('gallery.preferences.deletion.title') }}
               </h3>
               <p class="mt-1 text-sm text-muted-foreground">
