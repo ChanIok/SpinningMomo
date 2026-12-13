@@ -11,7 +11,8 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Kbd, KbdGroup } from '@/components/ui/kbd'
+import { Kbd } from '@/components/ui/kbd'
+import GalleryShortcutHint from '../shortcuts/GalleryShortcutHint.vue'
 import { useGalleryAssetActions, useGalleryLightbox } from '../../composables'
 import { useGalleryStore } from '../../store'
 import GalleryPasteDropdownMenuItem from './GalleryPasteDropdownMenuItem.vue'
@@ -55,7 +56,7 @@ function handleCompareAction() {
           : t('gallery.contextMenu.compare.label')
       }}
       <DropdownMenuShortcut>
-        <Kbd>C</Kbd>
+        <GalleryShortcutHint action="toggleCompare" />
       </DropdownMenuShortcut>
     </DropdownMenuItem>
     <DropdownMenuSeparator />
@@ -84,10 +85,7 @@ function handleCompareAction() {
       <Copy />
       {{ t('gallery.contextMenu.copyFiles.label') }}
       <DropdownMenuShortcut>
-        <KbdGroup>
-          <Kbd>Ctrl</Kbd>
-          <Kbd>C</Kbd>
-        </KbdGroup>
+        <GalleryShortcutHint action="copyAssets" />
       </DropdownMenuShortcut>
     </DropdownMenuItem>
   </template>
@@ -107,11 +105,7 @@ function handleCompareAction() {
   >
     {{ t('gallery.contextMenu.copyTags.label') }}
     <DropdownMenuShortcut>
-      <KbdGroup>
-        <Kbd>Ctrl</Kbd>
-        <Kbd>Shift</Kbd>
-        <Kbd>C</Kbd>
-      </KbdGroup>
+      <GalleryShortcutHint action="copyTags" />
     </DropdownMenuShortcut>
   </DropdownMenuItem>
   <DropdownMenuItem
@@ -121,11 +115,7 @@ function handleCompareAction() {
   >
     {{ t('gallery.contextMenu.pasteTags.label') }}
     <DropdownMenuShortcut>
-      <KbdGroup>
-        <Kbd>Ctrl</Kbd>
-        <Kbd>Shift</Kbd>
-        <Kbd>V</Kbd>
-      </KbdGroup>
+      <GalleryShortcutHint action="pasteTags" />
     </DropdownMenuShortcut>
   </DropdownMenuItem>
   <DropdownMenuSeparator />
@@ -160,24 +150,35 @@ function handleCompareAction() {
     <DropdownMenuSubTrigger inset>
       {{ t('gallery.contextMenu.review.flag.label') }}
     </DropdownMenuSubTrigger>
-    <DropdownMenuSubContent class="w-40">
+    <DropdownMenuSubContent class="min-w-40">
       <DropdownMenuItem @click="assetActions.setSelectedAssetsRejected()">
         <X />
         {{ t('gallery.review.flag.rejected') }}
-        <DropdownMenuShortcut>
-          <Kbd>X</Kbd>
+        <DropdownMenuShortcut v-if="!assetActions.activeRejected.value">
+          <GalleryShortcutHint action="toggleRejected" />
         </DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuItem @click="assetActions.clearSelectedAssetsRejected">
         <Eraser />
         {{ t('gallery.contextMenu.review.flag.clear') }}
+        <DropdownMenuShortcut v-if="assetActions.activeRejected.value">
+          <GalleryShortcutHint action="toggleRejected" />
+        </DropdownMenuShortcut>
       </DropdownMenuItem>
     </DropdownMenuSubContent>
   </DropdownMenuSub>
   <DropdownMenuSeparator />
-  <DropdownMenuItem variant="destructive" @click="assetActions.requestDeleteAssets">
+  <DropdownMenuItem variant="destructive" @click="assetActions.requestDeleteAssets()">
     <Trash2 />
     {{ assetActions.deleteMenuLabel }}
+    <DropdownMenuShortcut
+      v-if="
+        !store.lightbox.isOpen ||
+        assetActions.selectedAssetId.value === store.selection.activeAssetId
+      "
+    >
+      <GalleryShortcutHint action="deleteAssets" />
+    </DropdownMenuShortcut>
   </DropdownMenuItem>
 </template>

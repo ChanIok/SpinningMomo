@@ -1,17 +1,9 @@
-import { inject, provide, ref, watch, type InjectionKey } from 'vue'
+import { ref, watch } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { useGalleryStore } from '../store'
 import { useGalleryOverlayHistory } from './useGalleryOverlayHistory'
 
 export type GalleryKeyboardScope = 'gallery' | 'lightbox' | 'details'
-
-export interface GalleryKeyboardContext {
-  canHandleShortcut: (event: KeyboardEvent, scope: GalleryKeyboardScope) => boolean
-  hasActiveOverlay: (target?: EventTarget | null) => boolean
-  setActiveScope: (scope: GalleryKeyboardScope | null) => void
-}
-
-const keyboardContextKey: InjectionKey<GalleryKeyboardContext> = Symbol('galleryKeyboardContext')
 
 const OVERLAY_SELECTOR =
   '[role="menu"], [role="dialog"], [role="alertdialog"], [data-slot="popover-content"], ' +
@@ -35,15 +27,6 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
 }
 
-export function isSelectAllShortcut(event: KeyboardEvent): boolean {
-  return (
-    (event.ctrlKey || event.metaKey) &&
-    !event.shiftKey &&
-    !event.altKey &&
-    event.key.toLowerCase() === 'a'
-  )
-}
-
 function parseKeyboardScope(value: string | null | undefined): GalleryKeyboardScope | null {
   if (value === 'gallery' || value === 'lightbox' || value === 'details') {
     return value
@@ -52,7 +35,7 @@ function parseKeyboardScope(value: string | null | undefined): GalleryKeyboardSc
 }
 
 /** 快捷键归属按语义区域追踪，弹层交互不会覆盖原有操作区域。 */
-export function provideGalleryKeyboardContext() {
+export function useGalleryKeyboardContext() {
   const store = useGalleryStore()
   const overlayHistory = useGalleryOverlayHistory()
   const activeScope = ref<GalleryKeyboardScope | null>(
@@ -60,18 +43,20 @@ export function provideGalleryKeyboardContext() {
   )
   let isTabNavigation = false
 
-  function hasActiveOverlay(target?: EventTarget | null): boolean {
-    if (target instanceof Element && target.closest(OVERLAY_SELECTOR)) {
+  function hasActiveOverlay(target: EventTarget | null, escape: boolean): boolean {
+    const overlay = overlayHistory.snapshot.value.overlay
+    // 暗房详情抽屉的 Escape 由暗房按历史层级处理，其他弹层优先消费。
+    const closingDetails = escape && overlay === 'lightbox-details'
+    if (!closingDetails && target instanceof Element && target.closest(OVERLAY_SELECTOR)) {
       return true
     }
 
-    const overlay = overlayHistory.snapshot.value.overlay
     if (
       store.contextMenu.isOpen ||
       store.moveToFolderDialogOpen ||
-      store.deleteAssetsDialog.open ||
+      store.deletion.confirmation !== null ||
       store.preferencesDialogOpen ||
-      (overlay !== null && overlay !== 'selection' && overlay !== 'lightbox')
+      (overlay !== null && overlay !== 'selection' && overlay !== 'lightbox' && !closingDetails)
     ) {
       return true
     }
@@ -122,35 +107,5 @@ export function provideGalleryKeyboardContext() {
     }
   )
 
-  provide(keyboardContextKey, {
-    hasActiveOverlay,
-    setActiveScope(scope) {
-      activeScope.value = scope
-    },
-    canHandleShortcut(event, scope) {
-      if (
-        activeScope.value !== scope ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.altKey ||
-        hasActiveOverlay(event.target)
-      ) {
-        return false
-      }
-
-      // 普通复制始终尊重原生文字选区，包括焦点仍留在旧控件上的情况。
-      return !(
-        (event.ctrlKey || event.metaKey) &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === 'c' &&
-        window.getSelection()?.toString()
-      )
-    },
-  })
-}
-
-export function useGalleryKeyboardContext(): GalleryKeyboardContext {
-  const context = inject(keyboardContextKey)
-  if (!context) throw new Error('Gallery keyboard context must be provided by GalleryPage')
-  return context
+  return { activeScope, hasActiveOverlay }
 }

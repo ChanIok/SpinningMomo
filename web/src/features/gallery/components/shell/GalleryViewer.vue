@@ -11,7 +11,6 @@ import { Button } from '@/components/ui/button'
 import { useI18n } from '@/composables/useI18n'
 import { useAnimationsEnabled } from '@/features/settings/motion'
 import {
-  useGalleryAssetActions,
   useGalleryData,
   useGalleryFolderActions,
   useGalleryLightbox,
@@ -20,11 +19,8 @@ import {
   useVisibleAssetTags,
 } from '../../composables'
 import { hasGalleryAssetDragIds } from '../../composables/useGalleryDragPayload'
-import {
-  isEditableTarget,
-  isSelectAllShortcut,
-  useGalleryKeyboardContext,
-} from '../../composables/useGalleryKeyboardContext'
+import { isEditableTarget } from '../../composables/useGalleryKeyboardContext'
+import { useGalleryShortcuts } from '../../input/useGalleryKeyboard'
 import {
   isGalleryLightboxOverlay,
   useGalleryOverlayHistory,
@@ -47,9 +43,7 @@ import GalleryMobileActionBar from '../mobile/GalleryMobileActionBar.vue'
 const galleryData = useGalleryData()
 const store = useGalleryStore()
 const animationsEnabled = useAnimationsEnabled()
-const keyboardContext = useGalleryKeyboardContext()
 const overlayHistory = useGalleryOverlayHistory()
-const assetActions = useGalleryAssetActions()
 const folderActions = useGalleryFolderActions()
 const gallerySelection = useGallerySelection()
 const lightbox = useGalleryLightbox()
@@ -341,138 +335,21 @@ const resetWheelZoomDelta = useDebounceFn(() => {
   wheelZoomDelta = 0
 }, 140)
 
-function toggleSelectedAssetsRejected() {
-  const activeIndex = store.selection.activeIndex
-  const activeAsset = activeIndex === undefined ? null : store.getAssetAt(activeIndex)
-
-  if (activeAsset?.reviewFlag === 'rejected') {
-    void assetActions.clearSelectedAssetsRejected()
-    return
-  }
-
-  void assetActions.setSelectedAssetsRejected()
-}
-
-function handleKeydown(event: KeyboardEvent) {
-  if (
-    store.lightbox.isOpen ||
-    event.defaultPrevented ||
-    event.isComposing ||
-    isEditableTarget(event.target)
-  ) {
-    return
-  }
-
-  if (
-    event.key === 'Escape' &&
-    !event.ctrlKey &&
-    !event.metaKey &&
-    !event.shiftKey &&
-    !event.altKey
-  ) {
-    if (keyboardContext.hasActiveOverlay(event.target)) {
-      return
-    }
-
+useGalleryShortcuts('gallery', {
+  escape: () => {
     if (store.selection.mode === 'multi-select') {
-      event.preventDefault()
       void gallerySelection.exitMultiSelectMode()
-      return
-    }
-
-    if (store.selection.selectedIds.size > 0) {
-      event.preventDefault()
+    } else if (store.selectedCount > 0) {
       gallerySelection.clearSelection()
     }
-    return
-  }
-
-  // 非输入态下 Ctrl+A 始终阻止整页文字全选；无阻塞弹层时全选缩略图并将操作区切回图库。
-  if (isSelectAllShortcut(event)) {
-    event.preventDefault()
-    if (keyboardContext.hasActiveOverlay(event.target)) {
-      return
-    }
-    window.getSelection()?.removeAllRanges()
-    keyboardContext.setActiveScope('gallery')
-    void gallerySelection.selectAllCurrentQuery()
-    return
-  }
-
-  // 文件夹粘贴与 Escape 保留页面级语义，其余图片快捷键属于当前操作区域。
-  if (
-    (event.ctrlKey || event.metaKey) &&
-    !event.shiftKey &&
-    !event.altKey &&
-    isLocalAccess() &&
-    event.key.toLowerCase() === 'v' &&
-    !keyboardContext.hasActiveOverlay(event.target)
-  ) {
-    event.preventDefault()
-    void folderActions.pasteClipboardToSelectedFolder()
-    return
-  }
-
-  if (!keyboardContext.canHandleShortcut(event, 'gallery')) return
-
-  if ((event.ctrlKey || event.metaKey) && event.shiftKey) {
-    const key = event.key.toLowerCase()
-    if (key === 'c') {
-      event.preventDefault()
-      void assetActions.copySelectedAssetTags()
-      return
-    }
-    if (key === 'v') {
-      event.preventDefault()
-      void assetActions.pasteCopiedTagsToSelection()
-      return
-    }
-  }
-
-  if (
-    (event.ctrlKey || event.metaKey) &&
-    !event.shiftKey &&
-    // 普通系统剪贴板只属于本机；LAN 下保留浏览器默认快捷键行为。
-    isLocalAccess() &&
-    event.key.toLowerCase() === 'c' &&
-    store.selection.selectedIds.size > 0
-  ) {
-    event.preventDefault()
-    void assetActions.handleCopyAssetsToClipboard()
-    return
-  }
-
-  if (event.ctrlKey || event.metaKey || store.selection.selectedIds.size === 0) {
-    return
-  }
-
-  switch (event.key) {
-    case '0':
-      event.preventDefault()
-      void assetActions.clearSelectedAssetsRating()
-      return
-    case '1':
-    case '2':
-    case '3':
-    case '4':
-    case '5':
-      event.preventDefault()
-      void assetActions.setSelectedAssetsRating(Number(event.key))
-      return
-    case 'x':
-    case 'X':
-      event.preventDefault()
-      toggleSelectedAssetsRejected()
-      return
-    case 'c':
-    case 'C':
-      if (!store.isCompactWindow && lightbox.canOpenCompareFromSelection.value) {
-        event.preventDefault()
-        void lightbox.openCompareFromSelection('keyboard')
-      }
-      return
-  }
-}
+  },
+  selectAll: gallerySelection.selectAllCurrentQuery,
+  pasteFiles: folderActions.pasteClipboardToSelectedFolder,
+  toggleCompare: () => {
+    if (lightbox.canOpenCompareFromSelection.value)
+      void lightbox.openCompareFromSelection('keyboard')
+  },
+})
 
 function handleContentWheel(event: WheelEvent) {
   if (store.lightbox.isOpen || !event.ctrlKey || isEditableTarget(event.target)) {
@@ -682,7 +559,6 @@ watch(
   { deep: true }
 )
 
-useEventListener(window, 'keydown', handleKeydown)
 useEventListener(contentRef, 'wheel', handleContentWheel, { passive: false })
 </script>
 

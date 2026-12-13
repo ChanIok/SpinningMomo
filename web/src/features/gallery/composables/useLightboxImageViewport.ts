@@ -1273,19 +1273,11 @@ export function useLightboxImageViewport(options: UseLightboxImageViewportOption
     }
   }
 
-  // 在实际大小或 Ctrl+滚轮时执行以指针为锚点的缩放。
+  // 媒体表面已处理翻页，这里只负责以指针为锚点的缩放。
   function handleViewportWheel(event: WheelEvent) {
     if (!displayAsset.value || imageError.value) {
       return
     }
-
-    if (!event.ctrlKey && fitMode.value !== 'actual') {
-      // 普通适屏滚轮不参与缩放，也不阻止外层滚轮行为。
-      return
-    }
-
-    event.preventDefault()
-    event.stopPropagation()
 
     if (event.deltaY === 0 || !hasImageDimensions.value || fitScale.value <= 0) {
       return

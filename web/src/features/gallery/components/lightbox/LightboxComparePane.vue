@@ -54,7 +54,6 @@ const { t } = useI18n()
 const store = useGalleryStore()
 const session = useLightboxPhotoSession()
 
-const paneRootRef = ref<HTMLElement | null>(null)
 const viewportRef = ref<HTMLElement | null>(null)
 const stageRef = ref<HTMLElement | null>(null)
 const thumbnailImageRef = ref<HTMLImageElement | null>(null)
@@ -478,13 +477,6 @@ function handleStageClick(event: MouseEvent) {
 
 function handleViewportWheel(event: WheelEvent) {
   if (!props.asset || imageError.value) return
-  if (!event.ctrlKey && props.fitMode !== 'actual') {
-    return
-  }
-
-  event.preventDefault()
-  event.stopPropagation()
-
   if (event.deltaY === 0 || !hasImageDimensions.value || fitScale.value <= 0) {
     return
   }
@@ -739,7 +731,7 @@ defineExpose({
 
 <template>
   <div
-    ref="paneRootRef"
+    :data-compare-side="side"
     class="relative h-full min-w-0 flex-1 overflow-hidden select-none"
     @pointerdown="handlePanePointerDown"
     @contextmenu.capture="handlePaneContextMenu"

@@ -37,6 +37,11 @@ export function useGalleryAssetActions() {
   const selectedAssetIds = computed(() => Array.from(store.selection.selectedIds))
   const hasSelection = computed(() => selectedAssetIds.value.length > 0)
   const isSingleSelection = computed(() => selectedAssetIds.value.length === 1)
+  const activeRejected = computed(() => {
+    void store.paginatedAssetsVersion
+    const index = store.selection.activeIndex
+    return index !== undefined && store.getAssetAt(index)?.reviewFlag === 'rejected'
+  })
   const canCopyTags = computed(() => hasSelection.value)
   const canPasteTags = computed(() => hasSelection.value && store.hasTagClipboard)
   const selectedAssetId = computed(() => {
@@ -374,6 +379,8 @@ export function useGalleryAssetActions() {
   }
 
   async function executeDeleteAssets(ids: number[], mode: GalleryDeleteMode) {
+    if (store.deletion.pending) return false
+    store.deletion.pending = true
     const previousActiveAssetId = store.selection.activeAssetId
 
     try {
@@ -419,14 +426,13 @@ export function useGalleryAssetActions() {
         description: message,
       })
       return false
+    } finally {
+      store.deletion.pending = false
     }
   }
 
-  async function requestDeleteAssets() {
-    const ids = [...selectedAssetIds.value]
-    if (ids.length === 0) {
-      return
-    }
+  async function requestDeleteAssets(ids = [...selectedAssetIds.value]) {
+    if (store.deletion.pending || store.deletion.confirmation || ids.length === 0) return
 
     const mode = store.gallerySettings.deletion.mode
     const impact = getKnownDeleteImpact(ids, mode)
@@ -436,11 +442,7 @@ export function useGalleryAssetActions() {
       impact.permanentCount > 0 ||
       impact.unknownCount > 0
     ) {
-      store.openDeleteAssetsDialog({
-        ids,
-        mode,
-        ...impact,
-      })
+      store.deletion.confirmation = { ids, mode, ...impact }
       return
     }
 
@@ -448,18 +450,12 @@ export function useGalleryAssetActions() {
   }
 
   async function confirmDeleteAssets() {
-    const { ids, mode, permanentCount } = store.deleteAssetsDialog
-    if (ids.length === 0) {
-      return false
-    }
+    const confirmation = store.deletion.confirmation
+    if (!confirmation) return false
 
-    const effectiveMode: GalleryDeleteMode =
-      mode === 'permanent' || permanentCount > 0 ? 'permanent' : mode
-
-    const completed = await executeDeleteAssets([...ids], effectiveMode)
-    if (completed) {
-      store.setDeleteAssetsDialogOpen(false)
-    }
+    // 影响统计仅用于提示。回收站模式下由后端逐项判断，不能因包含网络文件就永久删除整批。
+    const completed = await executeDeleteAssets([...confirmation.ids], confirmation.mode)
+    if (completed) store.deletion.confirmation = null
     return completed
   }
 
@@ -713,6 +709,7 @@ export function useGalleryAssetActions() {
     selectedAssetIds,
     hasSelection,
     isSingleSelection,
+    activeRejected,
     canCopyTags,
     canPasteTags,
     findTag,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Database, Palette, Trash2 } from '@lucide/vue'
+import { Database, Keyboard, Palette, Trash2 } from '@lucide/vue'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
 import {
@@ -16,9 +16,16 @@ import { useI18n } from '@/composables/useI18n'
 import { useGalleryStore } from '../../store'
 import { useSettingsStore } from '@/features/settings/store'
 import type { GalleryDeleteMode } from '../../store/persistence'
+import GalleryInputPreferences from './GalleryInputPreferences.vue'
 import MissingAssetCleanupPanel from './MissingAssetCleanupPanel.vue'
 
-type PreferencesTab = 'view' | 'deletion' | 'maintenance'
+const tabs = [
+  { id: 'view', icon: Palette },
+  { id: 'input', icon: Keyboard },
+  { id: 'deletion', icon: Trash2 },
+  { id: 'maintenance', icon: Database },
+] as const
+type PreferencesTab = (typeof tabs)[number]['id']
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ 'update:open': [value: boolean] }>()
@@ -138,50 +145,25 @@ watch(
           {{ t('gallery.preferences.title') }}
         </div>
         <button
+          v-for="tab in tabs"
+          :key="tab.id"
           type="button"
           class="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors"
           :class="[
             store.isCompactWindow ? 'w-auto shrink-0 whitespace-nowrap' : 'w-full',
-            activeTab === 'view'
+            activeTab === tab.id
               ? 'bg-accent text-accent-foreground'
               : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
           ]"
-          @click="activeTab = 'view'"
+          :aria-pressed="activeTab === tab.id"
+          @click="activeTab = tab.id"
         >
-          <Palette class="h-4 w-4 shrink-0" />
-          {{ t('gallery.preferences.tabs.view') }}
-        </button>
-        <button
-          type="button"
-          class="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors"
-          :class="[
-            store.isCompactWindow ? 'w-auto shrink-0 whitespace-nowrap' : 'w-full',
-            activeTab === 'deletion'
-              ? 'bg-accent text-accent-foreground'
-              : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
-          ]"
-          @click="activeTab = 'deletion'"
-        >
-          <Trash2 class="h-4 w-4 shrink-0" />
-          {{ t('gallery.preferences.tabs.deletion') }}
-        </button>
-        <button
-          type="button"
-          class="flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors"
-          :class="[
-            store.isCompactWindow ? 'w-auto shrink-0 whitespace-nowrap' : 'w-full',
-            activeTab === 'maintenance'
-              ? 'bg-accent text-accent-foreground'
-              : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
-          ]"
-          @click="activeTab = 'maintenance'"
-        >
-          <Database class="h-4 w-4 shrink-0" />
-          {{ t('gallery.preferences.tabs.maintenance') }}
+          <component :is="tab.icon" class="h-4 w-4 shrink-0" />
+          {{ t('gallery.preferences.tabs.' + tab.id) }}
         </button>
       </nav>
 
-      <ScrollArea class="min-h-0 min-w-0 flex-1">
+      <ScrollArea :key="activeTab" class="min-h-0 min-w-0 flex-1">
         <div
           class="flex min-h-full flex-col"
           :class="store.isCompactWindow ? 'p-4 pt-5' : 'p-8 pt-7'"
@@ -309,6 +291,8 @@ watch(
               </div>
             </div>
           </div>
+
+          <GalleryInputPreferences v-else-if="activeTab === 'input'" :card-class="cardClass" />
 
           <div v-else-if="activeTab === 'deletion'" class="space-y-6">
             <div>

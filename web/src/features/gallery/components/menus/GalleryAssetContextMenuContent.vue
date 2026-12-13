@@ -11,7 +11,8 @@ import {
   ContextMenuSubContent,
   ContextMenuSubTrigger,
 } from '@/components/ui/context-menu'
-import { Kbd, KbdGroup } from '@/components/ui/kbd'
+import { Kbd } from '@/components/ui/kbd'
+import GalleryShortcutHint from '../shortcuts/GalleryShortcutHint.vue'
 import { useGalleryAssetActions, useGalleryLightbox } from '../../composables'
 import { useGalleryStore } from '../../store'
 
@@ -49,7 +50,7 @@ function handleCompareAction() {
           : t('gallery.contextMenu.compare.label')
       }}
       <ContextMenuShortcut>
-        <Kbd>C</Kbd>
+        <GalleryShortcutHint action="toggleCompare" />
       </ContextMenuShortcut>
     </ContextMenuItem>
     <ContextMenuSeparator />
@@ -78,10 +79,7 @@ function handleCompareAction() {
       <Copy />
       {{ t('gallery.contextMenu.copyFiles.label') }}
       <ContextMenuShortcut>
-        <KbdGroup>
-          <Kbd>Ctrl</Kbd>
-          <Kbd>C</Kbd>
-        </KbdGroup>
+        <GalleryShortcutHint action="copyAssets" />
       </ContextMenuShortcut>
     </ContextMenuItem>
   </template>
@@ -100,11 +98,7 @@ function handleCompareAction() {
   >
     {{ t('gallery.contextMenu.copyTags.label') }}
     <ContextMenuShortcut>
-      <KbdGroup>
-        <Kbd>Ctrl</Kbd>
-        <Kbd>Shift</Kbd>
-        <Kbd>C</Kbd>
-      </KbdGroup>
+      <GalleryShortcutHint action="copyTags" />
     </ContextMenuShortcut>
   </ContextMenuItem>
   <ContextMenuItem
@@ -114,11 +108,7 @@ function handleCompareAction() {
   >
     {{ t('gallery.contextMenu.pasteTags.label') }}
     <ContextMenuShortcut>
-      <KbdGroup>
-        <Kbd>Ctrl</Kbd>
-        <Kbd>Shift</Kbd>
-        <Kbd>V</Kbd>
-      </KbdGroup>
+      <GalleryShortcutHint action="pasteTags" />
     </ContextMenuShortcut>
   </ContextMenuItem>
   <ContextMenuSeparator />
@@ -153,24 +143,35 @@ function handleCompareAction() {
     <ContextMenuSubTrigger inset>
       {{ t('gallery.contextMenu.review.flag.label') }}
     </ContextMenuSubTrigger>
-    <ContextMenuSubContent class="w-40">
+    <ContextMenuSubContent class="min-w-40">
       <ContextMenuItem @click="assetActions.setSelectedAssetsRejected()">
         <X />
         {{ t('gallery.review.flag.rejected') }}
-        <ContextMenuShortcut>
-          <Kbd>X</Kbd>
+        <ContextMenuShortcut v-if="!assetActions.activeRejected.value">
+          <GalleryShortcutHint action="toggleRejected" />
         </ContextMenuShortcut>
       </ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuItem @click="assetActions.clearSelectedAssetsRejected">
         <Eraser />
         {{ t('gallery.contextMenu.review.flag.clear') }}
+        <ContextMenuShortcut v-if="assetActions.activeRejected.value">
+          <GalleryShortcutHint action="toggleRejected" />
+        </ContextMenuShortcut>
       </ContextMenuItem>
     </ContextMenuSubContent>
   </ContextMenuSub>
   <ContextMenuSeparator />
-  <ContextMenuItem variant="destructive" @click="assetActions.requestDeleteAssets">
+  <ContextMenuItem variant="destructive" @click="assetActions.requestDeleteAssets()">
     <Trash2 />
     {{ assetActions.deleteMenuLabel }}
+    <ContextMenuShortcut
+      v-if="
+        !store.lightbox.isOpen ||
+        assetActions.selectedAssetId.value === store.selection.activeAssetId
+      "
+    >
+      <GalleryShortcutHint action="deleteAssets" />
+    </ContextMenuShortcut>
   </ContextMenuItem>
 </template>

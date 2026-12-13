@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { ClipboardPaste } from '@lucide/vue'
 import { DropdownMenuItem, DropdownMenuShortcut } from '@/components/ui/dropdown-menu'
-import { Kbd, KbdGroup } from '@/components/ui/kbd'
+import GalleryShortcutHint from '../shortcuts/GalleryShortcutHint.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useGalleryFolderActions } from '../../composables'
 import { isLocalAccess } from '@/core/access'
@@ -23,10 +23,7 @@ const canUseLocalFileSystem = computed(() => isLocalAccess())
     <ClipboardPaste />
     {{ t('gallery.contextMenu.pasteFiles.label') }}
     <DropdownMenuShortcut>
-      <KbdGroup>
-        <Kbd>Ctrl</Kbd>
-        <Kbd>V</Kbd>
-      </KbdGroup>
+      <GalleryShortcutHint action="pasteFiles" />
     </DropdownMenuShortcut>
   </DropdownMenuItem>
 </template>

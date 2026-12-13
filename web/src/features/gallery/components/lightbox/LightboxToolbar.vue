@@ -2,6 +2,8 @@
 import { computed } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { useGalleryStore } from '../../store'
+import { keysFor } from '../../input/shortcuts'
+import { isEditableTarget } from '../../composables/useGalleryKeyboardContext'
 import { useButtonActivation } from '../../composables/useButtonActivation'
 import { cn } from '@/lib/utils'
 import {
@@ -22,7 +24,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { Kbd, KbdGroup } from '@/components/ui/kbd'
+import GalleryShortcutHint from '../shortcuts/GalleryShortcutHint.vue'
 import ReviewFilterPopover from '../tags/ReviewFilterPopover.vue'
 
 const ACTUAL_SIZE_EPSILON = 0.001
@@ -82,6 +84,9 @@ const currentAsset = computed(() => {
 const supportsZoom = computed(() => isCompareMode.value || currentAsset.value?.type !== 'video')
 const supportsRotate = computed(
   () => isCompareMode.value || (currentAsset.value !== null && currentAsset.value.type !== 'video')
+)
+const hasRotateLeftShortcut = computed(
+  () => keysFor('rotateLeft', store.gallerySettings.input.shortcuts).length > 0
 )
 const activeFitMode = computed(() =>
   isCompareMode.value ? activeComparePane.value.fitMode : store.lightbox.fitMode
@@ -154,16 +159,8 @@ const backButtonSize = computed(() => (props.compressed ? ('icon' as const) : ('
 const backButtonBoxClass = computed(() => props.compressed && 'h-10 w-10')
 const backButtonIconClass = computed(() => (props.compressed ? 'size-5' : 'size-4'))
 
-function handleRotate(event: MouseEvent | PointerEvent) {
-  emit('rotate', event.altKey ? -90 : 90)
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
-    return false
-  }
-
-  return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
+function handleRotate() {
+  emit('rotate', 90)
 }
 
 function handleToolbarContextMenu(event: MouseEvent) {
@@ -204,7 +201,7 @@ function handleToolbarContextMenu(event: MouseEvent) {
           </TooltipTrigger>
           <TooltipContent side="bottom" class="flex items-center gap-2">
             <span>{{ t('gallery.lightbox.toolbar.backTitle') }}</span>
-            <Kbd>Esc</Kbd>
+            <GalleryShortcutHint action="escape" />
           </TooltipContent>
         </Tooltip>
 
@@ -301,7 +298,7 @@ function handleToolbarContextMenu(event: MouseEvent) {
                   : t('gallery.lightbox.toolbar.immersiveTitle')
               }}
             </span>
-            <Kbd>F</Kbd>
+            <GalleryShortcutHint action="toggleImmersive" />
           </TooltipContent>
         </Tooltip>
       </div>
@@ -337,7 +334,7 @@ function handleToolbarContextMenu(event: MouseEvent) {
               </TooltipTrigger>
               <TooltipContent side="bottom" class="flex items-center gap-2">
                 <span>{{ t('gallery.lightbox.toolbar.fitTitle') }}</span>
-                <Kbd>Z</Kbd>
+                <GalleryShortcutHint action="toggleFitActual" />
               </TooltipContent>
             </Tooltip>
 
@@ -365,7 +362,7 @@ function handleToolbarContextMenu(event: MouseEvent) {
               </TooltipTrigger>
               <TooltipContent side="bottom" class="flex items-center gap-2">
                 <span>{{ t('gallery.lightbox.toolbar.actualTitle') }}</span>
-                <Kbd>Z</Kbd>
+                <GalleryShortcutHint action="toggleFitActual" />
               </TooltipContent>
             </Tooltip>
           </div>
@@ -389,7 +386,7 @@ function handleToolbarContextMenu(event: MouseEvent) {
             </TooltipTrigger>
             <TooltipContent side="bottom" class="flex items-center gap-2">
               <span>{{ t('gallery.lightbox.toolbar.zoomOutTitle') }}</span>
-              <Kbd>-</Kbd>
+              <GalleryShortcutHint action="zoomOut" />
             </TooltipContent>
           </Tooltip>
 
@@ -411,7 +408,7 @@ function handleToolbarContextMenu(event: MouseEvent) {
             </TooltipTrigger>
             <TooltipContent side="bottom" class="flex items-center gap-2">
               <span>{{ t('gallery.lightbox.toolbar.zoomInTitle') }}</span>
-              <Kbd>+</Kbd>
+              <GalleryShortcutHint action="zoomIn" />
             </TooltipContent>
           </Tooltip>
         </div>
@@ -433,13 +430,15 @@ function handleToolbarContextMenu(event: MouseEvent) {
               <RotateCw class="size-4" :stroke-width="1.5" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="bottom" class="flex items-center gap-2">
-            <span>{{ t('gallery.lightbox.toolbar.rotateTitle') }}</span>
-            <KbdGroup>
-              <Kbd>Alt</Kbd>
-              <span class="text-[10px] opacity-60">+</span>
-              <Kbd>Click</Kbd>
-            </KbdGroup>
+          <TooltipContent side="bottom" class="grid gap-1.5">
+            <div class="flex items-center gap-2">
+              {{ t('gallery.input.actions.rotateRight') }}
+              <GalleryShortcutHint action="rotateRight" />
+            </div>
+            <div v-if="hasRotateLeftShortcut" class="flex items-center gap-2">
+              {{ t('gallery.input.actions.rotateLeft') }}
+              <GalleryShortcutHint action="rotateLeft" />
+            </div>
           </TooltipContent>
         </Tooltip>
 
@@ -468,12 +467,13 @@ function handleToolbarContextMenu(event: MouseEvent) {
                 <Unlink2 v-else class="size-4" :stroke-width="1.5" />
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="bottom">
+            <TooltipContent side="bottom" class="flex items-center gap-2">
               {{
                 compareSyncViewport
                   ? t('gallery.lightbox.toolbar.compareSyncOnTitle')
                   : t('gallery.lightbox.toolbar.compareSyncOffTitle')
               }}
+              <GalleryShortcutHint action="toggleCompareSync" />
             </TooltipContent>
           </Tooltip>
 
@@ -496,7 +496,7 @@ function handleToolbarContextMenu(event: MouseEvent) {
             </TooltipTrigger>
             <TooltipContent side="bottom" class="flex items-center gap-2">
               <span>{{ t('gallery.lightbox.toolbar.compareSwapTitle') }}</span>
-              <Kbd>S</Kbd>
+              <GalleryShortcutHint action="swapCompare" />
             </TooltipContent>
           </Tooltip>
         </template>
@@ -538,7 +538,7 @@ function handleToolbarContextMenu(event: MouseEvent) {
                   : t('gallery.lightbox.toolbar.compareEnterTitle')
               }}
             </span>
-            <Kbd>C</Kbd>
+            <GalleryShortcutHint action="toggleCompare" />
           </TooltipContent>
         </Tooltip>
 
@@ -596,7 +596,6 @@ function handleToolbarContextMenu(event: MouseEvent) {
                   : t('gallery.lightbox.toolbar.filmstripShowTitle')
               }}
             </span>
-            <Kbd>Tab</Kbd>
           </TooltipContent>
         </Tooltip>
 
@@ -625,7 +624,7 @@ function handleToolbarContextMenu(event: MouseEvent) {
                   : t('gallery.lightbox.toolbar.immersiveTitle')
               }}
             </span>
-            <Kbd>F</Kbd>
+            <GalleryShortcutHint action="toggleImmersive" />
           </TooltipContent>
         </Tooltip>
       </div>

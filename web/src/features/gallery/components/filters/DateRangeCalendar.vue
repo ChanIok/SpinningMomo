@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, shallowRef } from 'vue'
 import {
   CalendarDate,
   getLocalTimeZone,
@@ -35,7 +35,7 @@ const emit = defineEmits<{
 }>()
 
 const localTimeZone = getLocalTimeZone()
-const hoveredDay = ref<CalendarDate | null>(null)
+const hoveredDay = shallowRef<CalendarDate | null>(null)
 
 const monthStart = computed(
   () => new CalendarDate(props.visibleMonth.year, props.visibleMonth.month, 1)

@@ -8,7 +8,7 @@ import { MobileDrawer } from '@/components/ui/mobile-drawer'
 import { Split } from '@/components/ui/split'
 import { useGalleryData } from '../composables/useGalleryData'
 import { useGallerySplitPresentation } from '../composables/useGallerySplitPresentation'
-import { provideGalleryKeyboardContext } from '../composables/useGalleryKeyboardContext'
+import { provideGalleryKeyboard } from '../input/useGalleryKeyboard'
 import {
   isGalleryLightboxOverlay,
   useGalleryOverlayHistory,
@@ -29,7 +29,7 @@ const COLLAPSED_SIZE = '0px'
 const COLLAPSE_TRIGGER_PX = 40
 
 const galleryStore = useGalleryStore()
-provideGalleryKeyboardContext()
+provideGalleryKeyboard()
 const overlayHistory = useGalleryOverlayHistory()
 const {
   isCompactWindow,

@@ -3,7 +3,7 @@ import { useStorage } from '@vueuse/core'
 import { computed } from 'vue'
 import type { DateGrouping } from '../types'
 import {
-  applySettingsDefaults,
+  mergeGallerySettings,
   createDefaultGallerySettings,
   GALLERY_SETTINGS_STORAGE_KEY,
 } from './persistence'
@@ -33,7 +33,7 @@ export const useGalleryStore = defineStore('gallery', () => {
     GALLERY_SETTINGS_STORAGE_KEY,
     createDefaultGallerySettings(),
     localStorage,
-    { mergeDefaults: (stored, defaults) => applySettingsDefaults(stored, defaults) }
+    { mergeDefaults: mergeGallerySettings }
   )
 
   // 查询与缓存层：负责结果集、分页、时间线、并发刷新版本。

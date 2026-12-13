@@ -1,15 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { useEventListener, useThrottleFn } from '@vueuse/core'
-import { useGalleryAssetActions, useGalleryLightbox, useGallerySelection } from '../../composables'
+import { useThrottleFn } from '@vueuse/core'
+import { useGalleryLightbox, useGallerySelection } from '../../composables'
 import type { LightboxVerticalGestureAction } from '../../composables/useLightboxSwipeNavigation'
 import { provideLightboxPhotoSession } from '../../composables/useLightboxPhotoSession'
 import { endCompareAssetDrag, hasCompareAssetDrag } from '../../composables/useGalleryDragPayload'
-import {
-  isEditableTarget,
-  isSelectAllShortcut,
-  useGalleryKeyboardContext,
-} from '../../composables/useGalleryKeyboardContext'
+import { createWheelResolver } from '../../input/wheel'
+import { useGalleryShortcuts } from '../../input/useGalleryKeyboard'
 import {
   isGalleryLightboxOverlay,
   useGalleryOverlayHistory,
@@ -34,7 +31,6 @@ import LightboxToolbar from './LightboxToolbar.vue'
 import GalleryMobileActionBar from '../mobile/GalleryMobileActionBar.vue'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { MobileDrawer } from '@/components/ui/mobile-drawer'
-import { isLocalAccess } from '@/core/access'
 import { useI18n } from '@/composables/useI18n'
 import { useAnimationsEnabled } from '@/features/settings/motion'
 import {
@@ -86,12 +82,10 @@ const firstFrameReady = ref(false)
 
 const store = useGalleryStore()
 const animationsEnabled = useAnimationsEnabled()
-const keyboardContext = useGalleryKeyboardContext()
 const photoSession = provideLightboxPhotoSession()
 const lightbox = useGalleryLightbox()
 const gallerySelection = useGallerySelection()
 const overlayHistory = useGalleryOverlayHistory()
-const assetActions = useGalleryAssetActions()
 const lightboxPagerRef = ref<LightboxPagerExposed | null>(null)
 const lightboxCompareRef = ref<LightboxPagerExposed | null>(null)
 const webglCanvasRef = ref<HTMLCanvasElement | null>(null)
@@ -640,20 +634,6 @@ function handleToolbarSwapCompare() {
   void lightbox.swapComparePanes()
 }
 
-function handleToolbarToggleFilmstrip() {
-  if (isImmersive.value && !isLightboxChromeVisible.value) {
-    // Tab 在纯图片状态下承担“召回底片栏”的职责；不改变用户退出沉浸后的偏好。
-    store.setLightboxChromeVisible(true)
-    if (!store.lightbox.showFilmstrip) {
-      lightbox.toggleFilmstrip()
-    }
-    scheduleImmersiveChromeHide()
-    return
-  }
-
-  lightbox.toggleFilmstrip()
-}
-
 // 紧凑工具栏的详情按钮使用独立历史层，不影响暗房本身的返回层级。
 function handleToolbarToggleDetails() {
   if (!isToolbarCompressed.value) {
@@ -854,215 +834,69 @@ function handleComparePaneContextMenu(side: LightboxCompareSide, event: MouseEve
   void lightbox.setCompareActiveSide(side)
 }
 
+const resolveWheel = createWheelResolver()
+
+// 仅在媒体表面判定一次。翻页在捕获阶段消费，缩放交给指针下的视口保留精确锚点。
 function handleMediaWheel(event: WheelEvent) {
-  if (!store.lightbox.isOpen || !currentAsset.value || event.deltaY === 0) {
-    return
-  }
-
-  if (
-    isZoomableAsset.value &&
-    (event.ctrlKey || (!isCompareMode.value && fitMode.value === 'actual'))
-  ) {
-    return
-  }
-
-  // 对比模式下需要缩放的滚轮（Ctrl+滚轮或悬停在放大槽上）已被 pane stopPropagation 拦截；
-  // 落到这里说明当前处于适屏态，滚轮统一切换当前激活槽位的上一张/下一张。
+  if (event.deltaY === 0) return
   event.preventDefault()
-
-  if (event.deltaY > 0) {
-    lightbox.goToNext()
-  } else {
-    lightbox.goToPrevious()
+  if (!currentAsset.value || store.lightbox.isClosing) {
+    event.stopPropagation()
+    return
   }
+
+  const target =
+    event.target instanceof Element
+      ? event.target.closest<HTMLElement>('[data-compare-side]')?.dataset.compareSide
+      : undefined
+  const compare = store.lightbox.compare
+  const hoveredFit =
+    target === 'left' || target === 'right' ? compare[target].fitMode : fitMode.value
+  const intent = resolveWheel(
+    event,
+    store.gallerySettings.input.wheelMode,
+    hoveredFit === 'contain',
+    target ?? 'single'
+  )
+  if (intent === 'zoom') return
+
+  event.stopPropagation()
+  if (event.deltaY > 0) lightbox.goToNext()
+  else lightbox.goToPrevious()
 }
 
-function handleKeydown(event: KeyboardEvent) {
-  if (
-    !store.lightbox.isOpen ||
-    store.lightbox.isClosing ||
-    event.defaultPrevented ||
-    event.isComposing ||
-    isEditableTarget(event.target)
-  ) {
-    return
-  }
-
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    // Escape 按覆盖层层级退出：详情抽屉 -> 沉浸模式 -> 暗房。
-    if (mobileDetailsOpen.value) {
-      closeMobileDetails()
-    } else if (isImmersive.value) {
-      exitImmersive()
-    } else {
-      requestClose()
-    }
-    return
-  }
-
-  // 暗房打开期间阻止非输入态 Ctrl+A 选中背后的网页文字。
-  if (isSelectAllShortcut(event)) {
-    event.preventDefault()
-    return
-  }
-
-  if (!firstFrameReady.value) return
-
-  if (!keyboardContext.canHandleShortcut(event, 'lightbox')) return
-
-  // 切换文件夹时，查询完成并重定位前仍可能保留旧选区；只暂停写操作，不阻断浏览。
-  const canEditSelection =
-    store.queryStatus === 'idle' &&
-    store.selection.selectedIds.size > 0 &&
-    currentAsset.value !== null &&
-    currentAsset.value.id === store.selection.activeAssetId
-
-  if ((event.ctrlKey || event.metaKey) && event.shiftKey) {
-    const key = event.key.toLowerCase()
-    if (key === 'c') {
-      event.preventDefault()
-      void assetActions.copySelectedAssetTags()
-      return
-    }
-    if (key === 'v') {
-      event.preventDefault()
-      if (!canEditSelection) return
-      void assetActions.pasteCopiedTagsToSelection()
-      return
-    }
-  }
-
-  if (
-    (event.ctrlKey || event.metaKey) &&
-    !event.shiftKey &&
-    // 灯箱普通 Ctrl+C 会写入宿主机剪贴板，远端应保留浏览器默认行为。
-    isLocalAccess() &&
-    event.key.toLowerCase() === 'c' &&
-    store.selection.selectedIds.size > 0
-  ) {
-    event.preventDefault()
-    void assetActions.handleCopyAssetsToClipboard()
-    return
-  }
-
-  if (event.ctrlKey || event.metaKey) return
-
-  switch (event.key) {
-    case 'ArrowLeft':
-      event.preventDefault()
-      throttledPrevious()
-      return
-    case 'ArrowRight':
-      event.preventDefault()
-      throttledNext()
-      return
-    case 'ArrowUp':
-    case 'ArrowDown':
-      if (isCompareMode.value) {
-        event.preventDefault()
-        void lightbox.toggleCompareActiveSide()
-      }
-      return
-    case 'c':
-    case 'C':
-      if (!store.isCompactWindow) {
-        event.preventDefault()
-        handleToolbarToggleCompare()
-      }
-      return
-    case 's':
-    case 'S':
-      if (isCompareMode.value) {
-        event.preventDefault()
-        handleToolbarSwapCompare()
-      }
-      return
-    case 'f':
-    case 'F':
-      event.preventDefault()
-      handleToolbarToggleImmersive()
-      return
-    case 'Tab':
-      // 控件上的 Tab 和 Shift+Tab 保留原生焦点导航。
-      if (event.shiftKey || event.target !== document.body) return
-      event.preventDefault()
-      handleToolbarToggleFilmstrip()
-      return
-    case '0':
-      event.preventDefault()
-      if (!canEditSelection) return
-      // 让 0~5 与 Lightroom 的审片习惯保持一致；缩放切换改由 Z 负责。
-      void assetActions.clearSelectedAssetsRating()
-      return
-    case '1':
-    case '2':
-    case '3':
-    case '4':
-    case '5':
-      event.preventDefault()
-      if (!canEditSelection) return
-      void assetActions.setSelectedAssetsRating(Number(event.key))
-      return
-    case 'z':
-    case 'Z':
-      event.preventDefault()
-      if (isZoomableAsset.value) {
-        if (isCompareMode.value) {
-          if (fitMode.value === 'contain') {
-            void lightboxCompareRef.value?.showActualSize()
-          } else {
-            void lightboxCompareRef.value?.showFitMode()
-          }
-        } else {
-          lightbox.toggleFitActual()
-        }
-      }
-      return
-    case 'x':
-    case 'X':
-      event.preventDefault()
-      if (!canEditSelection) return
-      if (currentAsset.value?.reviewFlag === 'rejected') {
-        void assetActions.clearSelectedAssetsRejected()
-      } else {
-        void assetActions.setSelectedAssetsRejected()
-      }
-      return
-    case 'Delete':
-      if (event.repeat) {
-        event.preventDefault()
-        return
-      }
-      if (canEditSelection) {
-        event.preventDefault()
-        void assetActions.requestDeleteAssets()
-      }
-      return
-    case '=':
-    case '+':
-      event.preventDefault()
-      if (isZoomableAsset.value) {
-        throttledZoomIn()
-      }
-      return
-    case '-':
-    case '_':
-      event.preventDefault()
-      if (isZoomableAsset.value) {
-        throttledZoomOut()
-      }
-      return
-    default:
-      if (event.code === 'NumpadAdd' && isZoomableAsset.value) {
-        event.preventDefault()
-        throttledZoomIn()
-      } else if (event.code === 'NumpadSubtract' && isZoomableAsset.value) {
-        event.preventDefault()
-        throttledZoomOut()
-      }
-  }
-}
+useGalleryShortcuts(
+  'lightbox',
+  {
+    escape: () => {
+      if (mobileDetailsOpen.value) closeMobileDetails()
+      else if (isImmersive.value) exitImmersive()
+      else requestClose()
+    },
+    previousAsset: throttledPrevious,
+    nextAsset: throttledNext,
+    toggleCompareSide: lightbox.toggleCompareActiveSide,
+    toggleCompare: handleToolbarToggleCompare,
+    swapCompare: handleToolbarSwapCompare,
+    toggleCompareSync: handleToolbarToggleCompareSync,
+    toggleImmersive: handleToolbarToggleImmersive,
+    rotateLeft: () => handleToolbarRotate(-90),
+    rotateRight: () => handleToolbarRotate(90),
+    toggleFitActual: () => {
+      if (!isZoomableAsset.value) return
+      if (!isCompareMode.value) lightbox.toggleFitActual()
+      else if (fitMode.value === 'contain') handleToolbarActual()
+      else handleToolbarFit()
+    },
+    zoomIn: () => {
+      if (isZoomableAsset.value) void throttledZoomIn()
+    },
+    zoomOut: () => {
+      if (isZoomableAsset.value) void throttledZoomOut()
+    },
+  },
+  () => firstFrameReady.value
+)
 
 const heroOverlay = ref<{ thumbnailUrl: string } | null>(null)
 const heroOverlayRef = ref<HTMLImageElement | null>(null)
@@ -1173,7 +1007,6 @@ function handlePagerRestoreHiddenChange(hidden: boolean) {
   pagerRestoreHidden.value = hidden
 }
 
-useEventListener(window, 'keydown', handleKeydown)
 onUnmounted(() => {
   photoSession.surface.attachCanvas(null)
   clearPendingTouchTap()
@@ -1239,7 +1072,7 @@ onUnmounted(() => {
               @toggle-compare="handleToolbarToggleCompare"
               @toggle-compare-sync="handleToolbarToggleCompareSync"
               @swap-compare="handleToolbarSwapCompare"
-              @toggle-filmstrip="handleToolbarToggleFilmstrip"
+              @toggle-filmstrip="lightbox.toggleFilmstrip"
               @toggle-details="handleToolbarToggleDetails"
               @toggle-immersive="handleToolbarToggleImmersive"
             />
@@ -1282,7 +1115,7 @@ onUnmounted(() => {
                 class="absolute inset-0 z-0 overflow-hidden"
                 :class="mediaSurfaceClass"
                 @contextmenu.capture="handleMediaContextMenu"
-                @wheel="handleMediaWheel"
+                @wheel.capture="handleMediaWheel"
               >
                 <LightboxCompareView
                   v-if="isCompareMode"

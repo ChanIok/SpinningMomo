@@ -7,7 +7,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Kbd, KbdGroup } from '@/components/ui/kbd'
+import GalleryShortcutHint from '../shortcuts/GalleryShortcutHint.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useGallerySelection } from '../../composables'
 
@@ -25,10 +25,7 @@ const gallerySelection = useGallerySelection()
       <DropdownMenuItem @click="gallerySelection.selectAllCurrentQuery">
         {{ t('gallery.contextMenu.selection.selectAll') }}
         <DropdownMenuShortcut>
-          <KbdGroup>
-            <Kbd>Ctrl</Kbd>
-            <Kbd>A</Kbd>
-          </KbdGroup>
+          <GalleryShortcutHint action="selectAll" />
         </DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuItem @click="gallerySelection.invertCurrentQuery">
@@ -40,7 +37,7 @@ const gallerySelection = useGallerySelection()
       >
         {{ t('gallery.contextMenu.selection.clear') }}
         <DropdownMenuShortcut>
-          <Kbd>Esc</Kbd>
+          <GalleryShortcutHint action="escape" />
         </DropdownMenuShortcut>
       </DropdownMenuItem>
     </DropdownMenuSubContent>

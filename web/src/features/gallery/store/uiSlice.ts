@@ -12,13 +12,17 @@ interface GalleryContextMenuState {
   target: GalleryContextMenuTarget
 }
 
-interface DeleteAssetsDialogState {
-  open: boolean
+interface DeleteConfirmation {
   ids: number[]
   mode: GalleryDeleteMode
   recycleBinCount: number
   permanentCount: number
   unknownCount: number
+}
+
+interface GalleryDeletionState {
+  pending: boolean
+  confirmation: DeleteConfirmation | null
 }
 
 interface GalleryTagClipboardState {
@@ -41,13 +45,9 @@ export function createUiSlice() {
   let accumulatedScrollDelta = 0
   const SCROLL_DELTA_THRESHOLD = 12
   const SCROLL_TOP_RESET_THRESHOLD = 8
-  const deleteAssetsDialog = reactive<DeleteAssetsDialogState>({
-    open: false,
-    ids: [],
-    mode: 'recycleBin',
-    recycleBinCount: 0,
-    permanentCount: 0,
-    unknownCount: 0,
+  const deletion = reactive<GalleryDeletionState>({
+    pending: false,
+    confirmation: null,
   })
   const tagClipboard = reactive<GalleryTagClipboardState>({
     tagIds: [],
@@ -88,17 +88,6 @@ export function createUiSlice() {
 
   function setPreferencesDialogOpen(open: boolean) {
     preferencesDialogOpen.value = open
-  }
-
-  function openDeleteAssetsDialog(options: Omit<DeleteAssetsDialogState, 'open'>) {
-    Object.assign(deleteAssetsDialog, options, { open: true })
-  }
-
-  function setDeleteAssetsDialogOpen(open: boolean) {
-    deleteAssetsDialog.open = open
-    if (!open) {
-      deleteAssetsDialog.ids = []
-    }
   }
 
   function setTagClipboardFromTags(tags: Pick<Tag, 'id' | 'name'>[]) {
@@ -170,12 +159,8 @@ export function createUiSlice() {
     moveToFolderDialogOpen.value = false
     preferencesDialogOpen.value = false
     resetCompactScrollState()
-    deleteAssetsDialog.open = false
-    deleteAssetsDialog.ids = []
-    deleteAssetsDialog.mode = 'recycleBin'
-    deleteAssetsDialog.recycleBinCount = 0
-    deleteAssetsDialog.permanentCount = 0
-    deleteAssetsDialog.unknownCount = 0
+    // 重置界面不会取消已提交的删除请求，pending 由请求结束时释放。
+    deletion.confirmation = null
     clearTagClipboard()
   }
 
@@ -192,9 +177,7 @@ export function createUiSlice() {
     compactToolbarWithBackground: readonly(compactToolbarWithBackground),
     handleCompactScroll,
     resetCompactScrollState,
-    deleteAssetsDialog: readonly(deleteAssetsDialog),
-    openDeleteAssetsDialog,
-    setDeleteAssetsDialogOpen,
+    deletion,
     tagClipboard: readonly(tagClipboard),
     hasTagClipboard,
     setTagClipboardFromTags,
