@@ -21,6 +21,15 @@ struct UltraHdrEncodeOptions {
   float target_display_peak_nits = 1000.0f;
 };
 
+// 仅在该截图设备上首次处理 HDR 帧时创建，随设备一起释放。
+struct HdrShaderResources {
+  wil::com_ptr<ID3D11ComputeShader> histogram;
+  wil::com_ptr<ID3D11ComputeShader> tone_map;
+  wil::com_ptr<ID3D11ComputeShader> gain_compute;
+  wil::com_ptr<ID3D11ComputeShader> gain_reduce;
+  wil::com_ptr<ID3D11ComputeShader> gain_quantize;
+};
+
 // Ultra HDR 预处理的 GPU 中间状态。直方图已经提交到 immediate context，
 // 但结果暂不读回，以便调用方先完成另一条输出路径的 GPU→CPU 读回。
 struct UltraHdrPreprocessSession {
@@ -77,14 +86,11 @@ struct GainMapMetadata {
 
 // 以下函数供本模块的不同实现单元复用，原型集中放在接口单元，避免实现文件里手写前向声明。
 // 提交 Ultra HDR 直方图 GPU 任务，但暂不阻塞读取结果。
-auto begin_ultrahdr_preprocess(ID3D11Texture2D* texture)
+auto begin_ultrahdr_preprocess(ID3D11Texture2D* texture, HdrShaderResources& shaders)
     -> std::expected<UltraHdrPreprocessSession, std::string>;
 // 读取直方图并继续完成剩余 GPU 预处理和输出图层读回。
-auto finish_ultrahdr_preprocess(UltraHdrPreprocessSession& session)
-    -> std::expected<UltraHdrPreparedImages, std::string>;
-// 预处理：GPU 先生成 SDR base 和 HDR half，再完成 gain 计算、tile 范围归约与量化。
-// CPU 只对归约后的全局 min/max 做 clamp 与最小范围展开。
-auto preprocess_texture_for_ultrahdr(ID3D11Texture2D* texture)
+auto finish_ultrahdr_preprocess(UltraHdrPreprocessSession& session,
+                                const HdrShaderResources& shaders)
     -> std::expected<UltraHdrPreparedImages, std::string>;
 // 从 GPU 统计出的 gain 范围和用户目标显示峰值构造最终 metadata 语义。
 auto build_gainmap_metadata(const UltraHdrPreparedImages& images,
@@ -100,11 +106,6 @@ auto write_file(const std::wstring& file_path, const std::vector<std::uint8_t>& 
 auto save_prepared_images_as_ultrahdr_jpeg(const UltraHdrPreparedImages& images,
                                            const std::wstring& file_path,
                                            const UltraHdrEncodeOptions& options = {})
-    -> std::expected<void, std::string>;
-
-// 生成 SDR 底图 + gain map → 编码为 Ultra HDR JPEG 并写入 path。
-auto save_texture_as_ultrahdr_jpeg(ID3D11Texture2D* texture, const std::wstring& file_path,
-                                   const UltraHdrEncodeOptions& options = {})
     -> std::expected<void, std::string>;
 
 // 把 HDR 纹理复制到 staging texture；调用方可在 GPU 继续处理期间延后 Map。

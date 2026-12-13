@@ -5,6 +5,7 @@
 #include "vendor/windows.hpp"
 #include "vendor/windows/d3d11.hpp"
 
+#include "features/screenshot/hdr_encoder.hpp"
 #include "features/screenshot/types.hpp"
 #include "utils/graphics/capture.hpp"
 #include "utils/graphics/d3d.hpp"
@@ -44,6 +45,10 @@ struct ScreenshotState {
   std::optional<utils::graphics::d3d::D3DContext> d3d_context;
   winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice winrt_device{nullptr};
   bool d3d_initialized = false;
+
+  // WGC 帧回调可能并发，串行化 HDR 着色器初始化和同一 immediate context 上的预处理。
+  std::mutex hdr_gpu_mutex;
+  hdr_encoder::HdrShaderResources hdr_shaders;
 
   // 工作线程管理
   std::unique_ptr<std::jthread> worker_thread;

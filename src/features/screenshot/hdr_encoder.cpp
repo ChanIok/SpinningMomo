@@ -49,14 +49,4 @@ auto save_prepared_images_as_ultrahdr_jpeg(const UltraHdrPreparedImages& prepare
   return {};
 }
 
-auto save_texture_as_ultrahdr_jpeg(ID3D11Texture2D* texture, const std::wstring& file_path,
-                                   const UltraHdrEncodeOptions& options)
-    -> std::expected<void, std::string> {
-  auto preprocess_result = preprocess_texture_for_ultrahdr(texture);
-  if (!preprocess_result) {
-    return std::unexpected(preprocess_result.error());
-  }
-  return save_prepared_images_as_ultrahdr_jpeg(preprocess_result.value(), file_path, options);
-}
-
 }  // namespace features::screenshot::hdr_encoder

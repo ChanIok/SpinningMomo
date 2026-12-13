@@ -1,3 +1,4 @@
+#include "features/screenshot/hdr_encoder.hpp"
 
 #include "vendor/std.hpp"
 
@@ -5,7 +6,6 @@
 #include "vendor/windows.hpp"
 #include "vendor/windows/d3d11.hpp"
 
-#include "features/screenshot/hdr_encoder.hpp"
 #include "utils/graphics/d3d.hpp"
 #include "utils/logger/logger.hpp"
 
@@ -13,56 +13,52 @@ namespace features::screenshot::hdr_encoder {
 
 namespace gpu_preprocess {
 
-// 这条链路现在的边界是：
-// 1) GPU 负责 HDR->SDR 预处理、RGB gain 计算、tile 范围归约、量化；
-// 2) CPU 只负责对归约结果做 clamp 与最小范围展开。
 constexpr std::uint32_t kThreadGroupSizeX = 16;
 constexpr std::uint32_t kThreadGroupSizeY = 16;
 constexpr std::uint32_t kReductionThreadCount = 256;
 constexpr std::uint32_t kBaseBytesPerPixel = 4;
-constexpr std::uint32_t kHdrBytesPerPixel = 8;
 constexpr std::uint32_t kGainMapBytesPerPixel = 4;
 constexpr std::uint32_t kGainLog2ElementBytes = 16;
 constexpr std::uint32_t kTileMinMaxElementBytes = 8;
-constexpr std::uint32_t kHistogramBinCount = 4096;
-constexpr float kScRgbReferenceWhiteNits = 80.0f;
-constexpr float kUltraHdrReferenceWhiteNits = 203.0f;
-constexpr float kScRgbToUltraHdrLinearScale =
-    kScRgbReferenceWhiteNits / kUltraHdrReferenceWhiteNits;
-constexpr float kMaxUltraHdrLinearValue = 10000.0f / kUltraHdrReferenceWhiteNits;
-constexpr float kMaxPqLinearValue = 10000.0f / kScRgbReferenceWhiteNits;
-constexpr float kSdrBasePeakLinearValue = 1.5f;
-constexpr double kContentPeakPercentile = 0.9994;
+
+// WGC 不提供游戏的纸白元数据，采用 HDR 参考白，不以拍摄显示器的峰值决定底图曝光。
+constexpr float kReferenceWhiteNits = 203.0f;
+constexpr float kMaxHdrNits = 10000.0f;
+constexpr float kHighlightThresholdNits = kReferenceWhiteNits * 1.02f;
+constexpr std::uint32_t kHistogramBinCount = 512;
+constexpr std::uint32_t kMinHighlightSamples = 8;
+constexpr double kContentPeakPercentile = 0.999;
+constexpr float kPeakMargin = 1.05f;
+const float kBinsPerStop = kHistogramBinCount / std::log2(kMaxHdrNits / kHighlightThresholdNits);
+
 constexpr float kGainMapGamma = 1.0f;
 constexpr float kGainMapMinClamp = -14.3f;
 constexpr float kGainMapMaxClamp = 15.6f;
 constexpr float kGainMapMinRange = 0.1f;
 
-constexpr float kPqC1 = 107.0f / 128.0f;
-constexpr float kPqC2 = 2413.0f / 128.0f;
-constexpr float kPqC3 = 2392.0f / 128.0f;
-constexpr float kPqM = 2523.0f / 32.0f;
-constexpr float kPqN = 1305.0f / 8192.0f;
-
 struct HistogramConstants {
-  std::uint32_t width = 0;
-  std::uint32_t height = 0;
-  float max_pq_linear_value = kMaxPqLinearValue;
-  std::uint32_t histogram_bin_count = kHistogramBinCount;
+  std::uint32_t width;
+  std::uint32_t height;
+  float threshold_nits = kHighlightThresholdNits;
+  float bins_per_stop = kBinsPerStop;
 };
 
-struct PreprocessConstants {
-  std::uint32_t width = 0;
-  std::uint32_t height = 0;
-  float content_peak_pq = 0.0f;
-  float sdr_peak_pq = 0.0f;
+struct ToneMapConstants {
+  float reference_white_nits = kReferenceWhiteNits;
+  float input_maximum;
+  float output_white;
+  float _padding = 0.0f;
+  float xa;
+  float xb;
+  float ya;
+  float yb;
 };
 
 struct GainComputeConstants {
-  std::uint32_t width = 0;
-  std::uint32_t height = 0;
-  std::uint32_t groups_x = 0;
-  std::uint32_t _padding = 0;
+  std::uint32_t width;
+  std::uint32_t height;
+  std::uint32_t groups_x;
+  float reference_white_nits = kReferenceWhiteNits;
 };
 
 struct ReduceConstants {
@@ -92,11 +88,6 @@ struct StructuredBuffer {
   std::uint32_t element_size = 0;
 };
 
-struct PreprocessOutputs {
-  StructuredBuffer base_bgra8_buffer;
-  StructuredBuffer hdr_half_rgba_buffer;
-};
-
 struct GainComputeOutputs {
   StructuredBuffer gain_log2_rgb_buffer;
   StructuredBuffer tile_minmax_buffer;
@@ -107,264 +98,97 @@ struct FloatMinMax {
   float max_value = 0.0f;
 };
 
-const std::string kHistogramComputeShader = R"(
+// 三个 pass 使用同一张 FP16 纹理。Windows 线性 scRGB 的 1.0 对应 80 nit。
+const std::string kHdrSource = R"(
 Texture2D<float4> gSource : register(t0);
+
+float3 load_nits(uint2 pixel) {
+    float3 rgb = gSource.Load(int3(pixel, 0)).rgb;
+    return 80.0f * float3(isfinite(rgb.r) ? max(rgb.r, 0.0f) : 0.0f,
+                          isfinite(rgb.g) ? max(rgb.g, 0.0f) : 0.0f,
+                          isfinite(rgb.b) ? max(rgb.b, 0.0f) : 0.0f);
+}
+
+// 只用 Rec.2020 MaxRGB 决定统一增益，底图仍为 sRGB / BT.709。
+float rec2020_max(float3 rgb) {
+    float r = dot(rgb, float3(0.6274039f, 0.3292830f, 0.0433131f));
+    float g = dot(rgb, float3(0.0690973f, 0.9195404f, 0.0113623f));
+    float b = dot(rgb, float3(0.0163914f, 0.0880133f, 0.8955953f));
+    return max(r, max(g, b));
+}
+)";
+
+const std::string kHistogramComputeShader = kHdrSource + R"(
 RWStructuredBuffer<uint> gHistogram : register(u0);
 
 cbuffer HistogramConstants : register(b0) {
     uint gWidth;
     uint gHeight;
-    float gMaxPqLinearValue;
-    uint gHistogramBinCount;
+    float gThresholdNits;
+    float gBinsPerStop;
 };
 
-float sanitize_positive(float value) {
-    if (!isfinite(value) || value <= 0.0f) {
-        return 0.0f;
-    }
-    return value;
-}
-
-float rec709_luminance(float3 rgb) {
-    return 0.2126390040f * rgb.x + 0.7151686549f * rgb.y + 0.0721923187f * rgb.z;
-}
-
 [numthreads(16, 16, 1)]
-void main(uint3 dispatchThreadId : SV_DispatchThreadID) {
-    if (dispatchThreadId.x >= gWidth || dispatchThreadId.y >= gHeight) {
-        return;
-    }
+void main(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= gWidth || id.y >= gHeight) return;
 
-    float4 pixel = gSource.Load(int3(dispatchThreadId.xy, 0));
-    float3 rgb = float3(
-        sanitize_positive(pixel.r),
-        sanitize_positive(pixel.g),
-        sanitize_positive(pixel.b));
-    float luminance = clamp(rec709_luminance(rgb), 0.0f, gMaxPqLinearValue);
-    uint bin = min((uint)(luminance / gMaxPqLinearValue * (float)gHistogramBinCount),
-                   gHistogramBinCount - 1);
-    InterlockedAdd(gHistogram[bin], 1);
+    float peak = rec2020_max(load_nits(id.xy));
+    if (peak <= gThresholdNits) return;
+
+    uint count, stride;
+    gHistogram.GetDimensions(count, stride);
+    uint bin = (uint)(log2(peak / gThresholdNits) * gBinsPerStop);
+    InterlockedAdd(gHistogram[min(bin, count - 1u)], 1u);
 }
 )";
 
-const std::string kPreprocessComputeShader = R"(
-Texture2D<float4> gSource : register(t0);
+const std::string kToneMapComputeShader = kHdrSource + R"(
 RWStructuredBuffer<uint> gBasePixels : register(u0);
-RWStructuredBuffer<uint2> gHdrPixels : register(u1);
 
-cbuffer PreprocessConstants : register(b0) {
-    uint gWidth;
-    uint gHeight;
-    float gContentPeakPq;
-    float gSdrPeakPq;
+cbuffer ToneMapConstants : register(b0) {
+    float gReferenceWhiteNits;
+    float gInputMaximum;
+    float gOutputWhite;
+    float gPadding;
+    float gXa;
+    float gXb;
+    float gYa;
+    float gYb;
 };
 
-static const float kScRgbToUltraHdrLinearScale = 80.0f / 203.0f;
-static const float kMaxUltraHdrLinearValue = 10000.0f / 203.0f;
-static const float kMaxPqLinearValue = 10000.0f / 80.0f;
-static const float kPqC1 = 107.0f / 128.0f;
-static const float kPqC2 = 2413.0f / 128.0f;
-static const float kPqC3 = 2392.0f / 128.0f;
-static const float kPqM = 2523.0f / 32.0f;
-static const float kPqN = 1305.0f / 8192.0f;
-static const float kPqInvM = 1.0f / kPqM;
-static const float kPqInvN = 1.0f / kPqN;
+float tone_map_gain(float x) {
+    if (x <= 1.0f) return gOutputWhite;
+    if (x >= gInputMaximum) return 1.0f / x;
 
-float sanitize_linear(float value) {
-    if (!isfinite(value)) {
-        return 0.0f;
-    }
-    return value;
+    // 解 x(t) = 1 + xb*t + xa*t²。用有理化的正根避免接近纸白时相减损失精度。
+    float dx = x - 1.0f;
+    float discriminant = max(0.0f, gXb * gXb + 4.0f * gXa * dx);
+    float t = saturate(2.0f * dx / (gXb + sqrt(discriminant)));
+    return (gOutputWhite + t * (gYb + t * gYa)) / x;
 }
 
-float sanitize_positive(float value) {
-    return max(sanitize_linear(value), 0.0f);
-}
-
-float3 max_zero(float3 value) {
-    return max(value, float3(0.0f, 0.0f, 0.0f));
-}
-
-float3 mul_rec709_to_xyz(float3 value) {
-    return float3(
-        0.4123907983f * value.x + 0.3575843275f * value.y + 0.1804807931f * value.z,
-        0.2126390040f * value.x + 0.7151686549f * value.y + 0.0721923187f * value.z,
-        0.0193308182f * value.x + 0.1191947833f * value.y + 0.9505321383f * value.z);
-}
-
-float3 mul_xyz_to_rec709(float3 value) {
-    return float3(
-        3.2409698963f * value.x + -1.5373831987f * value.y + -0.4986107647f * value.z,
-        -0.9692436457f * value.x + 1.8759675026f * value.y + 0.0415550582f * value.z,
-        0.0556300804f * value.x + -0.2039769590f * value.y + 1.0569715500f * value.z);
-}
-
-float3 mul_xyz_to_lms(float3 value) {
-    return float3(
-        0.3592f * value.x + 0.6976f * value.y + -0.0358f * value.z,
-        -0.1922f * value.x + 1.1004f * value.y + 0.0755f * value.z,
-        0.0070f * value.x + 0.0749f * value.y + 0.8434f * value.z);
-}
-
-float3 mul_lms_to_xyz(float3 value) {
-    return float3(
-        2.0701800567f * value.x + -1.3264568761f * value.y + 0.2066160068f * value.z,
-        0.3649882500f * value.x + 0.6804673629f * value.y + -0.0454217531f * value.z,
-        -0.0495955422f * value.x + -0.0494211612f * value.y + 1.1879959417f * value.z);
-}
-
-float3 mul_lms_pq_to_ictcp(float3 value) {
-    return float3(
-        0.5000f * value.x + 0.5000f * value.y + 0.0000f * value.z,
-        1.6137f * value.x + -3.3234f * value.y + 1.7097f * value.z,
-        4.3780f * value.x + -4.2455f * value.y + -0.1325f * value.z);
-}
-
-float3 mul_ictcp_to_lms_pq(float3 value) {
-    return float3(
-        1.0f * value.x + 0.0086051457f * value.y + 0.1110356045f * value.z,
-        1.0f * value.x + -0.0086051457f * value.y + -0.1110356045f * value.z,
-        1.0f * value.x + 0.5600488596f * value.y + -0.3206374702f * value.z);
-}
-
-float linear_to_pq(float value) {
-    if (!isfinite(value) || value == 0.0f) {
-        return 0.0f;
-    }
-
-    float sign_value = value < 0.0f ? -1.0f : 1.0f;
-    float normalized = clamp(abs(value) / kMaxPqLinearValue, 0.0f, 1.0f);
-    float powered = pow(normalized, kPqN);
-    float encoded = pow((kPqC1 + kPqC2 * powered) / (1.0f + kPqC3 * powered), kPqM);
-    return sign_value * encoded;
-}
-
-float pq_to_linear(float value) {
-    if (!isfinite(value) || value == 0.0f) {
-        return 0.0f;
-    }
-
-    float sign_value = value < 0.0f ? -1.0f : 1.0f;
-    float encoded = pow(abs(value), kPqInvM);
-    float denominator = kPqC2 - kPqC3 * encoded;
-    if (denominator <= 0.0f) {
-        return 0.0f;
-    }
-
-    float normalized = max(encoded - kPqC1, 0.0f) / denominator;
-    return sign_value * pow(normalized, kPqInvN) * kMaxPqLinearValue;
-}
-
-float3 rec709_to_ictcp(float3 rgb) {
-    float3 xyz = mul_rec709_to_xyz(rgb);
-    float3 lms = mul_xyz_to_lms(xyz);
-    lms.x = linear_to_pq(max(lms.x, 0.0f));
-    lms.y = linear_to_pq(max(lms.y, 0.0f));
-    lms.z = linear_to_pq(max(lms.z, 0.0f));
-    return mul_lms_pq_to_ictcp(lms);
-}
-
-float3 ictcp_to_rec709(float3 ictcp) {
-    float3 lms_pq = mul_ictcp_to_lms_pq(ictcp);
-    float3 lms = float3(
-        pq_to_linear(lms_pq.x),
-        pq_to_linear(lms_pq.y),
-        pq_to_linear(lms_pq.z));
-    float3 xyz = mul_lms_to_xyz(lms);
-    return mul_xyz_to_rec709(xyz);
-}
-
-float tone_map_intensity(float input_intensity) {
-    if (input_intensity <= 0.0f || gContentPeakPq <= gSdrPeakPq) {
-        return input_intensity;
-    }
-
-    float shoulder_a = gSdrPeakPq / (gContentPeakPq * gContentPeakPq);
-    float shoulder_b = 1.0f / gSdrPeakPq;
-    float mapped = input_intensity * (1.0f + shoulder_a * input_intensity) /
-                   (1.0f + shoulder_b * input_intensity);
-    return clamp(mapped, 0.0f, 1.0f);
-}
-
-float srgb_oetf(float value) {
-    value = clamp(value, 0.0f, 1.0f);
-    if (value <= 0.0031308f) {
-        return value * 12.92f;
-    }
-    return 1.055f * pow(value, 1.0f / 2.4f) - 0.055f;
-}
-
-uint float_to_u8(float value) {
-    return (uint)floor(clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
-}
-
-// WIC 侧直接吃 BGRA，所以这里按小端内存顺序打包成 BGRA8。
-uint pack_bgra8(uint b, uint g, uint r, uint a) {
-    return (b & 0xFFu) | ((g & 0xFFu) << 8) | ((r & 0xFFu) << 16) | ((a & 0xFFu) << 24);
-}
-
-float sanitize_hdr_half_value(float value) {
-    if (!isfinite(value)) {
-        return value > 0.0f ? kMaxUltraHdrLinearValue : 0.0f;
-    }
-    return clamp(value, 0.0f, kMaxUltraHdrLinearValue);
-}
-
-uint pack_half2(float a, float b) {
-    uint half_a = f32tof16(sanitize_hdr_half_value(a)) & 0xFFFFu;
-    uint half_b = f32tof16(sanitize_hdr_half_value(b)) & 0xFFFFu;
-    return half_a | (half_b << 16);
+uint srgb_byte(float value) {
+    value = saturate(value);
+    float srgb = value <= 0.0031308f ? 12.92f * value
+                                     : 1.055f * pow(value, 1.0f / 2.4f) - 0.055f;
+    return (uint)floor(srgb * 255.0f + 0.5f);
 }
 
 [numthreads(16, 16, 1)]
-void main(uint3 dispatchThreadId : SV_DispatchThreadID) {
-    if (dispatchThreadId.x >= gWidth || dispatchThreadId.y >= gHeight) {
-        return;
-    }
+void main(uint3 id : SV_DispatchThreadID) {
+    uint width, height;
+    gSource.GetDimensions(width, height);
+    if (id.x >= width || id.y >= height) return;
 
-    uint index = dispatchThreadId.y * gWidth + dispatchThreadId.x;
-    float4 source = gSource.Load(int3(dispatchThreadId.xy, 0));
-    float3 rgb = float3(
-        sanitize_positive(source.r),
-        sanitize_positive(source.g),
-        sanitize_positive(source.b));
-
-    float3 sdr_linear = rgb;
-    if (gContentPeakPq > gSdrPeakPq) {
-        float3 ictcp = rec709_to_ictcp(rgb);
-        float input_intensity = max(ictcp.x, 0.0f);
-        if (input_intensity > 0.0f) {
-            float mapped_intensity = tone_map_intensity(input_intensity);
-            float chroma_scale = mapped_intensity > 0.0f
-                ? clamp(min(input_intensity / mapped_intensity,
-                            mapped_intensity / input_intensity), 0.0f, 1.0f)
-                : 0.0f;
-            ictcp.x = mapped_intensity;
-            ictcp.y *= chroma_scale;
-            ictcp.z *= chroma_scale;
-        } else {
-            ictcp = float3(0.0f, 0.0f, 0.0f);
-        }
-        sdr_linear = ictcp_to_rec709(ictcp);
-    }
-    sdr_linear = max_zero(sdr_linear);
-
-    uint red = float_to_u8(srgb_oetf(sdr_linear.x));
-    uint green = float_to_u8(srgb_oetf(sdr_linear.y));
-    uint blue = float_to_u8(srgb_oetf(sdr_linear.z));
-    gBasePixels[index] = pack_bgra8(blue, green, red, 255u);
-
-    // HDR raw half 路径仍保持旧实现的 80/203 缩放，确保后续 gain 计算语义一致。
-    float3 hdr_rgb = rgb * kScRgbToUltraHdrLinearScale;
-    gHdrPixels[index] = uint2(
-        pack_half2(hdr_rgb.x, hdr_rgb.y),
-        pack_half2(hdr_rgb.z, 1.0f));
+    float3 rgb = load_nits(id.xy) / gReferenceWhiteNits;
+    rgb *= tone_map_gain(rec2020_max(rgb));
+    gBasePixels[id.y * width + id.x] = 0xff000000u | (srgb_byte(rgb.r) << 16)
+                                      | (srgb_byte(rgb.g) << 8) | srgb_byte(rgb.b);
 }
 )";
 
-const std::string kGainComputeShader = R"(
-StructuredBuffer<uint> gBasePixels : register(t0);
-StructuredBuffer<uint2> gHdrPixels : register(t1);
+const std::string kGainComputeShader = kHdrSource + R"(
+StructuredBuffer<uint> gBasePixels : register(t1);
 RWStructuredBuffer<float4> gGainLog2Rgb : register(u0);
 RWStructuredBuffer<float2> gTileMinMax : register(u1);
 
@@ -372,7 +196,7 @@ cbuffer GainComputeConstants : register(b0) {
     uint gWidth;
     uint gHeight;
     uint gGroupsX;
-    uint gPadding;
+    float gReferenceWhiteNits;
 };
 
 groupshared float gMinR[256];
@@ -398,11 +222,6 @@ float compute_gain_log2(float sdr_nits, float hdr_nits) {
     return gain;
 }
 
-float unpack_half(uint packed, bool upper) {
-    uint bits = upper ? (packed >> 16) : (packed & 0xFFFFu);
-    return f16tof32(bits);
-}
-
 [numthreads(16, 16, 1)]
 void main(uint3 dispatchThreadId : SV_DispatchThreadID,
           uint3 groupThreadId : SV_GroupThreadID,
@@ -422,14 +241,11 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID,
         float sdrG = srgb_inverse_oetf((float)((basePacked >> 8) & 0xFFu) / 255.0f);
         float sdrR = srgb_inverse_oetf((float)((basePacked >> 16) & 0xFFu) / 255.0f);
 
-        uint2 hdrPacked = gHdrPixels[pixelIndex];
-        float hdrR = clamp(unpack_half(hdrPacked.x, false), 0.0f, 10000.0f / 203.0f);
-        float hdrG = clamp(unpack_half(hdrPacked.x, true), 0.0f, 10000.0f / 203.0f);
-        float hdrB = clamp(unpack_half(hdrPacked.y, false), 0.0f, 10000.0f / 203.0f);
-
-        gain.r = compute_gain_log2(sdrR * 203.0f, hdrR * 203.0f);
-        gain.g = compute_gain_log2(sdrG * 203.0f, hdrG * 203.0f);
-        gain.b = compute_gain_log2(sdrB * 203.0f, hdrB * 203.0f);
+        // 增益相对于实际量化的 SDR 底图计算，HDR 直接读取原片，不再中途量化到 half。
+        float3 hdrNits = min(load_nits(dispatchThreadId.xy), 10000.0f);
+        gain.r = compute_gain_log2(sdrR * gReferenceWhiteNits, hdrNits.r);
+        gain.g = compute_gain_log2(sdrG * gReferenceWhiteNits, hdrNits.g);
+        gain.b = compute_gain_log2(sdrB * gReferenceWhiteNits, hdrNits.b);
 
         gGainLog2Rgb[pixelIndex] = float4(gain, 0.0f);
         localMin = gain;
@@ -556,39 +372,45 @@ auto elapsed_ms(std::chrono::steady_clock::time_point start) -> long long {
       .count();
 }
 
-auto linear_to_pq(float value) -> float {
-  if (!std::isfinite(value) || value == 0.0f) {
-    return 0.0f;
+auto compute_content_peak_nits(const std::vector<std::uint32_t>& histogram) -> float {
+  // 只在高光内部取分位，避免夜景中的光源被大量暗像素淹没。
+  const auto samples = std::accumulate(histogram.begin(), histogram.end(), std::uint64_t{0});
+  if (samples < kMinHighlightSamples) {
+    return kReferenceWhiteNits;
   }
 
-  float sign = value < 0.0f ? -1.0f : 1.0f;
-  float normalized = std::clamp(std::abs(value) / kMaxPqLinearValue, 0.0f, 1.0f);
-  float powered = std::pow(normalized, kPqN);
-  float encoded = std::pow((kPqC1 + kPqC2 * powered) / (1.0f + kPqC3 * powered), kPqM);
-  return sign * encoded;
-}
-
-auto compute_content_peak_linear(const std::vector<std::uint32_t>& histogram,
-                                 std::uint64_t pixel_count) -> float {
-  if (histogram.size() != kHistogramBinCount || pixel_count == 0) {
-    return kSdrBasePeakLinearValue;
-  }
-
-  std::uint64_t highlight_pixel_count = std::max<std::uint64_t>(
-      1, static_cast<std::uint64_t>(
-             std::ceil(static_cast<double>(pixel_count) * (1.0 - kContentPeakPercentile))));
-
+  const auto rank =
+      static_cast<std::uint64_t>(std::ceil(static_cast<double>(samples) * kContentPeakPercentile));
   std::uint64_t cumulative = 0;
-  for (std::size_t i = kHistogramBinCount; i > 0; --i) {
-    cumulative += histogram[i - 1];
-    if (cumulative >= highlight_pixel_count) {
-      float peak = ((static_cast<float>(i) - 0.5f) / static_cast<float>(kHistogramBinCount)) *
-                   kMaxPqLinearValue;
-      return std::clamp(peak, kSdrBasePeakLinearValue, kMaxPqLinearValue);
+  for (std::size_t i = 0; i < histogram.size(); ++i) {
+    cumulative += histogram[i];
+    if (cumulative >= rank) {
+      const float upper =
+          kHighlightThresholdNits * std::exp2(static_cast<float>(i + 1) / kBinsPerStop);
+      return std::min(upper * kPeakMargin, kMaxHdrNits);
     }
   }
+  return kMaxHdrNits;
+}
 
-  return kSdrBasePeakLinearValue;
+// SMPTE ST 2094-50 附录 C：RWTMO 的 SDR 目标（输出 headroom 为 0）。
+// 参考白以下保持线性比例，以上用相切的二次贝塞尔曲线连接到内容峰值。
+auto make_tone_map_constants(float peak_nits) -> ToneMapConstants {
+  constexpr float kKappa = 0.65f;
+  const float input_max = peak_nits / kReferenceWhiteNits;
+  const float reference_headroom = std::log2(1000.0f / kReferenceWhiteNits);
+  const float compression = std::min(std::log2(input_max) / reference_headroom, 1.0f);
+  const float white = 1.0f - 0.5f * compression;
+  const float mid_x = (1.0f - kKappa) + kKappa / white;
+  const float mid_y = (1.0f - kKappa) * white + kKappa;
+  return {
+      .input_maximum = input_max,
+      .output_white = white,
+      .xa = 1.0f - 2.0f * mid_x + input_max,
+      .xb = 2.0f * (mid_x - 1.0f),
+      .ya = white - 2.0f * mid_y + 1.0f,
+      .yb = 2.0f * (mid_y - white),
+  };
 }
 
 auto create_compute_shader(ID3D11Device* device, const std::string& shader_code,
@@ -613,6 +435,32 @@ auto create_compute_shader(ID3D11Device* device, const std::string& shader_code,
                                        name, static_cast<unsigned int>(hr)));
   }
   return shader;
+}
+
+// 整组创建成功后才交给截图设备复用，避免某个 pass 编译失败留下半初始化状态。
+auto create_shader_resources(ID3D11Device* device)
+    -> std::expected<HdrShaderResources, std::string> {
+  HdrShaderResources shaders;
+  struct Pass {
+    const std::string& source;
+    std::string_view name;
+    wil::com_ptr<ID3D11ComputeShader>& shader;
+  };
+  const Pass passes[] = {
+      {kHistogramComputeShader, "HDR histogram", shaders.histogram},
+      {kToneMapComputeShader, "HDR RWTMO", shaders.tone_map},
+      {kGainComputeShader, "HDR gain compute", shaders.gain_compute},
+      {kReduceFloat2MinMaxComputeShader, "HDR gain tile reduce", shaders.gain_reduce},
+      {kGainQuantizeShader, "HDR gain quantize", shaders.gain_quantize},
+  };
+  for (const auto& pass : passes) {
+    auto result = create_compute_shader(device, pass.source, pass.name);
+    if (!result) {
+      return std::unexpected(result.error());
+    }
+    pass.shader = std::move(result.value());
+  }
+  return shaders;
 }
 
 template <typename Constants>
@@ -802,13 +650,9 @@ auto clear_compute_bindings(ID3D11DeviceContext* context) -> void {
 }
 
 auto dispatch_histogram(ID3D11Device* device, ID3D11DeviceContext* context,
-                        ID3D11ShaderResourceView* source_srv, std::uint32_t width,
-                        std::uint32_t height) -> std::expected<StructuredBuffer, std::string> {
-  auto shader_result = create_compute_shader(device, kHistogramComputeShader, "HDR histogram");
-  if (!shader_result) {
-    return std::unexpected(shader_result.error());
-  }
-
+                        ID3D11ComputeShader* shader, ID3D11ShaderResourceView* source_srv,
+                        std::uint32_t width, std::uint32_t height)
+    -> std::expected<StructuredBuffer, std::string> {
   auto histogram_buffer_result = create_structured_buffer(
       device, kHistogramBinCount, sizeof(std::uint32_t), true, false, "HDR histogram");
   if (!histogram_buffer_result) {
@@ -821,8 +665,6 @@ auto dispatch_histogram(ID3D11Device* device, ID3D11DeviceContext* context,
   HistogramConstants constants{
       .width = width,
       .height = height,
-      .max_pq_linear_value = kMaxPqLinearValue,
-      .histogram_bin_count = kHistogramBinCount,
   };
   auto constant_buffer_result = create_constant_buffer(device, constants);
   if (!constant_buffer_result) {
@@ -832,7 +674,7 @@ auto dispatch_histogram(ID3D11Device* device, ID3D11DeviceContext* context,
   ID3D11ShaderResourceView* srvs[] = {source_srv};
   ID3D11UnorderedAccessView* uavs[] = {histogram_buffer_result->uav.get()};
   ID3D11Buffer* cbs[] = {constant_buffer_result->get()};
-  context->CSSetShader(shader_result->get(), nullptr, 0);
+  context->CSSetShader(shader, nullptr, 0);
   context->CSSetShaderResources(0, 1, srvs);
   context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
   context->CSSetConstantBuffers(0, 1, cbs);
@@ -844,15 +686,10 @@ auto dispatch_histogram(ID3D11Device* device, ID3D11DeviceContext* context,
   return std::move(histogram_buffer_result.value());
 }
 
-auto dispatch_preprocess(ID3D11Device* device, ID3D11DeviceContext* context,
-                         ID3D11ShaderResourceView* source_srv, std::uint32_t width,
-                         std::uint32_t height, float content_peak_linear)
-    -> std::expected<PreprocessOutputs, std::string> {
-  auto shader_result = create_compute_shader(device, kPreprocessComputeShader, "HDR preprocess");
-  if (!shader_result) {
-    return std::unexpected(shader_result.error());
-  }
-
+auto dispatch_tone_map(ID3D11Device* device, ID3D11DeviceContext* context,
+                       ID3D11ComputeShader* shader, ID3D11ShaderResourceView* source_srv,
+                       std::uint32_t width, std::uint32_t height, float content_peak_nits)
+    -> std::expected<StructuredBuffer, std::string> {
   const std::uint64_t pixel_count_u64 = static_cast<std::uint64_t>(width) * height;
   if (pixel_count_u64 == 0 || pixel_count_u64 > std::numeric_limits<std::uint32_t>::max()) {
     return std::unexpected("HDR image dimensions are invalid");
@@ -865,48 +702,30 @@ auto dispatch_preprocess(ID3D11Device* device, ID3D11DeviceContext* context,
     return std::unexpected(base_buffer_result.error());
   }
 
-  auto hdr_buffer_result =
-      create_structured_buffer(device, pixel_count, kHdrBytesPerPixel, true, true, "HDR half");
-  if (!hdr_buffer_result) {
-    return std::unexpected(hdr_buffer_result.error());
-  }
-
-  PreprocessConstants constants{
-      .width = width,
-      .height = height,
-      .content_peak_pq = linear_to_pq(content_peak_linear),
-      .sdr_peak_pq = linear_to_pq(kSdrBasePeakLinearValue),
-  };
-  auto constant_buffer_result = create_constant_buffer(device, constants);
+  auto constant_buffer_result =
+      create_constant_buffer(device, make_tone_map_constants(content_peak_nits));
   if (!constant_buffer_result) {
     return std::unexpected(constant_buffer_result.error());
   }
 
   ID3D11ShaderResourceView* srvs[] = {source_srv};
-  ID3D11UnorderedAccessView* uavs[] = {base_buffer_result->uav.get(), hdr_buffer_result->uav.get()};
+  ID3D11UnorderedAccessView* uavs[] = {base_buffer_result->uav.get()};
   ID3D11Buffer* cbs[] = {constant_buffer_result->get()};
-  context->CSSetShader(shader_result->get(), nullptr, 0);
+  context->CSSetShader(shader, nullptr, 0);
   context->CSSetShaderResources(0, 1, srvs);
-  context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+  context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
   context->CSSetConstantBuffers(0, 1, cbs);
   context->Dispatch((width + kThreadGroupSizeX - 1) / kThreadGroupSizeX,
                     (height + kThreadGroupSizeY - 1) / kThreadGroupSizeY, 1);
   clear_compute_bindings(context);
 
-  return PreprocessOutputs{
-      .base_bgra8_buffer = std::move(base_buffer_result.value()),
-      .hdr_half_rgba_buffer = std::move(hdr_buffer_result.value()),
-  };
+  return base_buffer_result;
 }
 
 auto dispatch_gain_compute(ID3D11Device* device, ID3D11DeviceContext* context,
-                           const PreprocessOutputs& preprocess_outputs, std::uint32_t width,
-                           std::uint32_t height) -> std::expected<GainComputeOutputs, std::string> {
-  auto shader_result = create_compute_shader(device, kGainComputeShader, "HDR gain compute");
-  if (!shader_result) {
-    return std::unexpected(shader_result.error());
-  }
-
+                           ID3D11ComputeShader* shader, ID3D11ShaderResourceView* source_srv,
+                           const StructuredBuffer& base, std::uint32_t width, std::uint32_t height)
+    -> std::expected<GainComputeOutputs, std::string> {
   const std::uint64_t pixel_count_u64 = static_cast<std::uint64_t>(width) * height;
   if (pixel_count_u64 == 0 || pixel_count_u64 > std::numeric_limits<std::uint32_t>::max()) {
     return std::unexpected("HDR image dimensions are invalid");
@@ -943,12 +762,11 @@ auto dispatch_gain_compute(ID3D11Device* device, ID3D11DeviceContext* context,
     return std::unexpected(constant_buffer_result.error());
   }
 
-  ID3D11ShaderResourceView* srvs[] = {preprocess_outputs.base_bgra8_buffer.srv.get(),
-                                      preprocess_outputs.hdr_half_rgba_buffer.srv.get()};
+  ID3D11ShaderResourceView* srvs[] = {source_srv, base.srv.get()};
   ID3D11UnorderedAccessView* uavs[] = {gain_buffer_result->uav.get(),
                                        tile_minmax_result->uav.get()};
   ID3D11Buffer* cbs[] = {constant_buffer_result->get()};
-  context->CSSetShader(shader_result->get(), nullptr, 0);
+  context->CSSetShader(shader, nullptr, 0);
   context->CSSetShaderResources(0, 2, srvs);
   context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
   context->CSSetConstantBuffers(0, 1, cbs);
@@ -962,14 +780,9 @@ auto dispatch_gain_compute(ID3D11Device* device, ID3D11DeviceContext* context,
 }
 
 auto dispatch_reduce_tile_minmax(ID3D11Device* device, ID3D11DeviceContext* context,
+                                 ID3D11ComputeShader* shader,
                                  const StructuredBuffer& tile_minmax_buffer)
     -> std::expected<FloatMinMax, std::string> {
-  auto reduce_shader =
-      create_compute_shader(device, kReduceFloat2MinMaxComputeShader, "HDR gain tile reduce");
-  if (!reduce_shader) {
-    return std::unexpected(reduce_shader.error());
-  }
-
   std::uint32_t current_count = tile_minmax_buffer.element_count;
   ID3D11ShaderResourceView* current_srv = tile_minmax_buffer.srv.get();
   StructuredBuffer intermediate_buffer;
@@ -992,7 +805,7 @@ auto dispatch_reduce_tile_minmax(ID3D11Device* device, ID3D11DeviceContext* cont
     ID3D11ShaderResourceView* srvs[] = {current_srv};
     ID3D11UnorderedAccessView* uavs[] = {output_buffer_result->uav.get()};
     ID3D11Buffer* cbs[] = {constant_buffer_result->get()};
-    context->CSSetShader(reduce_shader->get(), nullptr, 0);
+    context->CSSetShader(shader, nullptr, 0);
     context->CSSetShaderResources(0, 1, srvs);
     context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
     context->CSSetConstantBuffers(0, 1, cbs);
@@ -1035,10 +848,11 @@ auto finalize_gain_range(FloatMinMax reduced_range)
 }
 
 auto merge_gain_range_from_tiles(ID3D11Device* device, ID3D11DeviceContext* context,
+                                 ID3D11ComputeShader* shader,
                                  const GainComputeOutputs& gain_outputs)
     -> std::expected<std::pair<float, float>, std::string> {
   auto reduced_range =
-      dispatch_reduce_tile_minmax(device, context, gain_outputs.tile_minmax_buffer);
+      dispatch_reduce_tile_minmax(device, context, shader, gain_outputs.tile_minmax_buffer);
   if (!reduced_range) {
     return std::unexpected(reduced_range.error());
   }
@@ -1046,14 +860,9 @@ auto merge_gain_range_from_tiles(ID3D11Device* device, ID3D11DeviceContext* cont
 }
 
 auto dispatch_gain_quantize(ID3D11Device* device, ID3D11DeviceContext* context,
-                            const GainComputeOutputs& gain_outputs, std::uint32_t width,
-                            std::uint32_t height, float min_gain_log2, float max_gain_log2)
-    -> std::expected<StructuredBuffer, std::string> {
-  auto shader_result = create_compute_shader(device, kGainQuantizeShader, "HDR gain quantize");
-  if (!shader_result) {
-    return std::unexpected(shader_result.error());
-  }
-
+                            ID3D11ComputeShader* shader, const GainComputeOutputs& gain_outputs,
+                            std::uint32_t width, std::uint32_t height, float min_gain_log2,
+                            float max_gain_log2) -> std::expected<StructuredBuffer, std::string> {
   const std::uint64_t pixel_count_u64 = static_cast<std::uint64_t>(width) * height;
   if (pixel_count_u64 == 0 || pixel_count_u64 > std::numeric_limits<std::uint32_t>::max()) {
     return std::unexpected("HDR image dimensions are invalid");
@@ -1081,7 +890,7 @@ auto dispatch_gain_quantize(ID3D11Device* device, ID3D11DeviceContext* context,
   ID3D11ShaderResourceView* srvs[] = {gain_outputs.gain_log2_rgb_buffer.srv.get()};
   ID3D11UnorderedAccessView* uavs[] = {gainmap_result->uav.get()};
   ID3D11Buffer* cbs[] = {constant_buffer_result->get()};
-  context->CSSetShader(shader_result->get(), nullptr, 0);
+  context->CSSetShader(shader, nullptr, 0);
   context->CSSetShaderResources(0, 1, srvs);
   context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
   context->CSSetConstantBuffers(0, 1, cbs);
@@ -1094,7 +903,7 @@ auto dispatch_gain_quantize(ID3D11Device* device, ID3D11DeviceContext* context,
 
 }  // namespace gpu_preprocess
 
-auto begin_ultrahdr_preprocess(ID3D11Texture2D* texture)
+auto begin_ultrahdr_preprocess(ID3D11Texture2D* texture, HdrShaderResources& shaders)
     -> std::expected<UltraHdrPreprocessSession, std::string> {
   if (!texture) {
     return std::unexpected("Texture cannot be null");
@@ -1119,13 +928,22 @@ auto begin_ultrahdr_preprocess(ID3D11Texture2D* texture)
     device->GetImmediateContext(context.put());
     THROW_HR_IF_NULL(E_POINTER, context);
 
+    if (!shaders.histogram) {
+      auto resources = gpu_preprocess::create_shader_resources(device.get());
+      if (!resources) {
+        return std::unexpected(resources.error());
+      }
+      shaders = std::move(resources.value());
+    }
+
     auto source_srv_result = gpu_preprocess::create_source_srv(device.get(), texture);
     if (!source_srv_result) {
       return std::unexpected(source_srv_result.error());
     }
 
-    auto histogram_result = gpu_preprocess::dispatch_histogram(
-        device.get(), context.get(), source_srv_result->get(), desc.Width, desc.Height);
+    auto histogram_result =
+        gpu_preprocess::dispatch_histogram(device.get(), context.get(), shaders.histogram.get(),
+                                           source_srv_result->get(), desc.Width, desc.Height);
     if (!histogram_result) {
       return std::unexpected(histogram_result.error());
     }
@@ -1147,7 +965,8 @@ auto begin_ultrahdr_preprocess(ID3D11Texture2D* texture)
   }
 }
 
-auto finish_ultrahdr_preprocess(UltraHdrPreprocessSession& session)
+auto finish_ultrahdr_preprocess(UltraHdrPreprocessSession& session,
+                                const HdrShaderResources& shaders)
     -> std::expected<UltraHdrPreparedImages, std::string> {
   if (!session.device || !session.context || !session.source_srv || !session.histogram_buffer ||
       session.width == 0 || session.height == 0) {
@@ -1167,24 +986,22 @@ auto finish_ultrahdr_preprocess(UltraHdrPreprocessSession& session)
       return std::unexpected(histogram_result.error());
     }
 
-    const auto pixel_count = static_cast<std::uint64_t>(session.width) * session.height;
-    const float content_peak_linear =
-        gpu_preprocess::compute_content_peak_linear(histogram_result.value(), pixel_count);
+    const float content_peak_nits = gpu_preprocess::compute_content_peak_nits(*histogram_result);
     const auto histogram_ms = gpu_preprocess::elapsed_ms(histogram_start);
 
-    const auto preprocess_start = std::chrono::steady_clock::now();
-    auto preprocess_result = gpu_preprocess::dispatch_preprocess(
-        session.device.get(), session.context.get(), session.source_srv.get(), session.width,
-        session.height, content_peak_linear);
-    if (!preprocess_result) {
-      return std::unexpected(preprocess_result.error());
+    const auto tone_map_start = std::chrono::steady_clock::now();
+    auto base_result = gpu_preprocess::dispatch_tone_map(
+        session.device.get(), session.context.get(), shaders.tone_map.get(),
+        session.source_srv.get(), session.width, session.height, content_peak_nits);
+    if (!base_result) {
+      return std::unexpected(base_result.error());
     }
-    const auto preprocess_ms = gpu_preprocess::elapsed_ms(preprocess_start);
+    const auto tone_map_ms = gpu_preprocess::elapsed_ms(tone_map_start);
 
     const auto gain_compute_start = std::chrono::steady_clock::now();
     auto gain_compute_result = gpu_preprocess::dispatch_gain_compute(
-        session.device.get(), session.context.get(), preprocess_result.value(), session.width,
-        session.height);
+        session.device.get(), session.context.get(), shaders.gain_compute.get(),
+        session.source_srv.get(), *base_result, session.width, session.height);
     if (!gain_compute_result) {
       return std::unexpected(gain_compute_result.error());
     }
@@ -1192,7 +1009,8 @@ auto finish_ultrahdr_preprocess(UltraHdrPreprocessSession& session)
 
     const auto gain_range_start = std::chrono::steady_clock::now();
     auto gain_range_result = gpu_preprocess::merge_gain_range_from_tiles(
-        session.device.get(), session.context.get(), gain_compute_result.value());
+        session.device.get(), session.context.get(), shaders.gain_reduce.get(),
+        gain_compute_result.value());
     if (!gain_range_result) {
       return std::unexpected(gain_range_result.error());
     }
@@ -1200,21 +1018,19 @@ auto finish_ultrahdr_preprocess(UltraHdrPreprocessSession& session)
 
     const auto gain_quantize_start = std::chrono::steady_clock::now();
     auto gainmap_buffer_result = gpu_preprocess::dispatch_gain_quantize(
-        session.device.get(), session.context.get(), gain_compute_result.value(), session.width,
-        session.height, gain_range_result->first, gain_range_result->second);
+        session.device.get(), session.context.get(), shaders.gain_quantize.get(),
+        gain_compute_result.value(), session.width, session.height, gain_range_result->first,
+        gain_range_result->second);
     if (!gainmap_buffer_result) {
       return std::unexpected(gainmap_buffer_result.error());
     }
     const auto gain_quantize_ms = gpu_preprocess::elapsed_ms(gain_quantize_start);
 
-    // gain 链路只依赖 GPU 上的 base/hdr buffer；base 读回放到 quantize 之后，避免挡住后续
-    // dispatch。
+    // 先提交所有 GPU 计算，避免底图读回阻塞后续 dispatch。
     const auto base_readback_start = std::chrono::steady_clock::now();
     auto base_bgra8_result = gpu_preprocess::read_buffer_bytes(
-        session.device.get(), session.context.get(),
-        preprocess_result->base_bgra8_buffer.buffer.get(),
-        static_cast<std::size_t>(preprocess_result->base_bgra8_buffer.element_count) *
-            gpu_preprocess::kBaseBytesPerPixel);
+        session.device.get(), session.context.get(), base_result->buffer.get(),
+        static_cast<std::size_t>(base_result->element_count) * gpu_preprocess::kBaseBytesPerPixel);
     if (!base_bgra8_result) {
       return std::unexpected(base_bgra8_result.error());
     }
@@ -1231,12 +1047,12 @@ auto finish_ultrahdr_preprocess(UltraHdrPreprocessSession& session)
     const auto gain_readback_ms = gpu_preprocess::elapsed_ms(gain_readback_start);
 
     Logger().debug(
-        "HDR preprocess: histogram={} ms, preprocess={} ms, gain_compute={} ms, "
+        "HDR preprocess: histogram={} ms, tone_map={} ms, gain_compute={} ms, "
         "gain_range={} ms, gain_quantize={} ms, base_readback={} ms, gain_readback={} ms, "
-        "total={} ms, content_peak_linear={:.4f}, gain_range=[{:.4f}, {:.4f}]",
-        histogram_ms, preprocess_ms, gain_compute_ms, gain_range_ms, gain_quantize_ms,
+        "total={} ms, content_peak_nits={:.4f}, gain_range=[{:.4f}, {:.4f}]",
+        histogram_ms, tone_map_ms, gain_compute_ms, gain_range_ms, gain_quantize_ms,
         base_readback_ms, gain_readback_ms, gpu_preprocess::elapsed_ms(total_start),
-        content_peak_linear, gain_range_result->first, gain_range_result->second);
+        content_peak_nits, gain_range_result->first, gain_range_result->second);
 
     return UltraHdrPreparedImages{
         .base_bgra8 = std::move(base_bgra8_result.value()),
@@ -1253,15 +1069,6 @@ auto finish_ultrahdr_preprocess(UltraHdrPreprocessSession& session)
   } catch (...) {
     return std::unexpected("HDR GPU preprocess failed");
   }
-}
-
-auto preprocess_texture_for_ultrahdr(ID3D11Texture2D* texture)
-    -> std::expected<UltraHdrPreparedImages, std::string> {
-  auto session_result = begin_ultrahdr_preprocess(texture);
-  if (!session_result) {
-    return std::unexpected(session_result.error());
-  }
-  return finish_ultrahdr_preprocess(session_result.value());
 }
 
 }  // namespace features::screenshot::hdr_encoder

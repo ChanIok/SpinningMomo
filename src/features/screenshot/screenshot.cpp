@@ -120,10 +120,53 @@ auto safe_call_completion_callback(features::screenshot::ScreenshotRequest& requ
   }
 }
 
-// 根据 HDR 标记保存主图；HDR + JXR 请求会在同一条 D3D 线程上提交两路 GPU 准备，
-// 然后让 JXR 的 WIC 编码与 Ultra HDR 的后续 GPU/CPU 工作重叠。
-auto save_capture_textures(ID3D11Texture2D* texture,
-                           const features::screenshot::ScreenshotRequest& request)
+// 同一设备的 HDR 帧共用 immediate context。完成 GPU 读回即释放锁，编码和落盘不阻塞下一帧。
+auto prepare_hdr_capture(ScreenshotState& state, ID3D11Texture2D* texture,
+                         ScreenshotSaveResult& result,
+                         std::future<std::expected<void, std::string>>& jxr_task)
+    -> std::expected<hdr_encoder::UltraHdrPreparedImages, std::string> {
+  std::lock_guard lock(state.hdr_gpu_mutex);
+
+  // 先提交 JXR 的 CopyResource，在等待 Map 前让 GPU 开始统计高光。
+  std::optional<hdr_encoder::JxrReadbackSession> jxr_readback;
+  if (result.jxr_requested) {
+    auto readback = hdr_encoder::begin_jxr_readback(texture);
+    if (readback) {
+      jxr_readback.emplace(std::move(*readback));
+    } else {
+      result.jxr_error = readback.error();
+    }
+  }
+
+  auto session = hdr_encoder::begin_ultrahdr_preprocess(texture, state.hdr_shaders);
+
+  // 即使主图着色器初始化失败，仍独立完成 JXR。后台线程只持有 CPU 像素。
+  if (jxr_readback) {
+    try {
+      auto pixels = hdr_encoder::read_jxr_pixels(std::move(*jxr_readback));
+      if (!pixels) {
+        result.jxr_error = pixels.error();
+      } else {
+        jxr_task =
+            std::async(std::launch::async, [data = std::move(*pixels), path = result.jxr_path]() {
+              return hdr_encoder::save_jxr_pixels(data, path);
+            });
+      }
+    } catch (const std::exception& e) {
+      result.jxr_error = std::format("JPEG XR readback or encoding setup failed: {}", e.what());
+    } catch (...) {
+      result.jxr_error = "JPEG XR readback or encoding setup failed";
+    }
+  }
+
+  if (!session) {
+    return std::unexpected(session.error());
+  }
+  return hdr_encoder::finish_ultrahdr_preprocess(*session, state.hdr_shaders);
+}
+
+auto save_capture_textures(ScreenshotState& state, ID3D11Texture2D* texture,
+                           const ScreenshotRequest& request)
     -> features::screenshot::ScreenshotSaveResult {
   const bool jxr_requested = request.use_hdr && request.save_jxr;
   features::screenshot::ScreenshotSaveResult result{
@@ -140,17 +183,10 @@ auto save_capture_textures(ID3D11Texture2D* texture,
     return result;
   }
 
-  const auto hdr_options = features::screenshot::hdr_encoder::UltraHdrEncodeOptions{
-      .target_display_peak_nits = request.hdr_target_peak_nits};
-
-  // 非 HDR 或未开启 JXR 时保持单路旧流程；JXR 只对有效 HDR 请求生效。
-  if (!jxr_requested) {
+  if (!request.use_hdr) {
     try {
-      auto primary_result = request.use_hdr
-                                ? features::screenshot::hdr_encoder::save_texture_as_ultrahdr_jpeg(
-                                      texture, request.file_path, hdr_options)
-                                : save_texture_with_wic(texture, request.file_path, request.format,
-                                                        request.jpeg_quality);
+      auto primary_result =
+          save_texture_with_wic(texture, request.file_path, request.format, request.jpeg_quality);
       if (primary_result) {
         result.success = true;
       } else {
@@ -164,96 +200,33 @@ auto save_capture_textures(ID3D11Texture2D* texture,
     return result;
   }
 
-  // 1. 先创建 JXR staging texture 并提交 CopyResource，只在稍后 Map。
-  std::optional<features::screenshot::hdr_encoder::JxrReadbackSession> jxr_readback;
+  std::future<std::expected<void, std::string>> jxr_task;
   try {
-    auto jxr_readback_result = features::screenshot::hdr_encoder::begin_jxr_readback(texture);
-    if (jxr_readback_result) {
-      jxr_readback.emplace(std::move(jxr_readback_result.value()));
+    auto prepared = prepare_hdr_capture(state, texture, result, jxr_task);
+    if (!prepared) {
+      result.error = prepared.error();
     } else {
-      result.jxr_error = jxr_readback_result.error();
+      const hdr_encoder::UltraHdrEncodeOptions options{
+          .target_display_peak_nits = request.hdr_target_peak_nits,
+      };
+      auto primary =
+          hdr_encoder::save_prepared_images_as_ultrahdr_jpeg(*prepared, request.file_path, options);
+      if (primary) {
+        result.success = true;
+      } else {
+        result.error = primary.error();
+      }
     }
   } catch (const std::exception& e) {
-    result.jxr_error = std::format("JPEG XR readback setup failed: {}", e.what());
+    result.error = std::format("Ultra HDR output failed: {}", e.what());
   } catch (...) {
-    result.jxr_error = "JPEG XR readback setup failed";
+    result.error = "Ultra HDR output failed";
   }
 
-  // 2. 紧接着提交 Ultra HDR 直方图；此时两路 GPU 准备都已经进入同一个 immediate context。
-  std::optional<features::screenshot::hdr_encoder::UltraHdrPreprocessSession> hdr_session;
-  try {
-    auto hdr_session_result = features::screenshot::hdr_encoder::begin_ultrahdr_preprocess(texture);
-    if (hdr_session_result) {
-      hdr_session.emplace(std::move(hdr_session_result.value()));
-    } else {
-      result.error = hdr_session_result.error();
-    }
-  } catch (const std::exception& e) {
-    result.error = std::format("Ultra HDR preprocess setup failed: {}", e.what());
-  } catch (...) {
-    result.error = "Ultra HDR preprocess setup failed";
-  }
-
-  std::optional<std::future<std::expected<void, std::string>>> jxr_future;
-
-  if (!jxr_readback) {
-    if (result.jxr_error.empty()) {
-      result.jxr_error = "JPEG XR readback is unavailable";
-    }
-  } else {
-    // 3. 在 D3D 线程完成 staging Map，复制成独立 CPU 缓冲后立即释放 D3D 资源。
+  // 无论主图是否失败，都等待已启动的 JXR 任务并汇总结果。
+  if (jxr_task.valid()) {
     try {
-      auto jxr_pixels_result =
-          features::screenshot::hdr_encoder::read_jxr_pixels(std::move(*jxr_readback));
-      if (!jxr_pixels_result) {
-        result.jxr_error = jxr_pixels_result.error();
-      } else {
-        // 4. WIC/文件写入只使用 CPU 像素，交给独立线程；该线程不触碰 D3D immediate context。
-        jxr_future.emplace(std::async(
-            std::launch::async,
-            [pixels = std::move(jxr_pixels_result.value()), file_path = request.jxr_file_path]() {
-              return features::screenshot::hdr_encoder::save_jxr_pixels(pixels, file_path);
-            }));
-      }
-    } catch (const std::exception& e) {
-      result.jxr_error = std::format("JPEG XR readback or encoding setup failed: {}", e.what());
-    } catch (...) {
-      result.jxr_error = "JPEG XR readback or encoding setup failed";
-    }
-  }
-
-  // 5. 主线程读取直方图并继续 Ultra HDR GPU 预处理、读回和 JPEG 编码。
-  if (!hdr_session) {
-    if (result.error.empty()) {
-      result.error = "Ultra HDR preprocess is unavailable";
-    }
-  } else {
-    try {
-      auto prepared_result =
-          features::screenshot::hdr_encoder::finish_ultrahdr_preprocess(*hdr_session);
-      if (!prepared_result) {
-        result.error = prepared_result.error();
-      } else {
-        auto primary_result =
-            features::screenshot::hdr_encoder::save_prepared_images_as_ultrahdr_jpeg(
-                prepared_result.value(), request.file_path, hdr_options);
-        if (primary_result) {
-          result.success = true;
-        } else {
-          result.error = primary_result.error();
-        }
-      }
-    } catch (const std::exception& e) {
-      result.error = std::format("Ultra HDR output failed: {}", e.what());
-    } catch (...) {
-      result.error = "Ultra HDR output failed";
-    }
-  }
-
-  // 6. 类似 Promise.allSettled：无论主图是否失败，都等待已启动的 JXR 任务并汇总结果。
-  if (jxr_future) {
-    try {
-      auto jxr_result = jxr_future->get();
+      auto jxr_result = jxr_task.get();
       if (jxr_result) {
         result.jxr_success = true;
       } else {
@@ -412,7 +385,7 @@ auto do_screenshot_capture(features::screenshot::ScreenshotRequest& request,
               }
             }
 
-            save_result = save_capture_textures(texture_to_save, session_info.request);
+            save_result = save_capture_textures(state, texture_to_save, session_info.request);
             if (save_result.success) {
               if (session_info.request.use_hdr) {
                 Logger().info("HDR screenshot saved for session {}: {}", session_id,
@@ -542,7 +515,8 @@ auto start_cleanup_timer(features::screenshot::ScreenshotState& state) -> void {
     state.cleanup_timer->cancel();
   }
 
-  auto result = state.cleanup_timer->set_timeout(std::chrono::milliseconds(5000), [&state]() {
+  constexpr auto kCleanupDelay = std::chrono::minutes(5);
+  auto result = state.cleanup_timer->set_timeout(kCleanupDelay, [&state]() {
     Logger().debug("Screenshot cleanup timer triggered");
     state.cleanup_requested = true;
     state.worker_cv.notify_one();
@@ -551,7 +525,7 @@ auto start_cleanup_timer(features::screenshot::ScreenshotState& state) -> void {
   if (!result) {
     Logger().error("Failed to set screenshot cleanup timer");
   } else {
-    Logger().debug("Screenshot cleanup timer started (5 seconds)");
+    Logger().debug("Screenshot cleanup timer started (300 seconds)");
   }
 }
 
@@ -580,6 +554,10 @@ auto cleanup_d3d_resources(features::screenshot::ScreenshotState& state) -> void
   }
   state.active_sessions.clear();
 
+  {
+    std::lock_guard lock(state.hdr_gpu_mutex);
+    state.hdr_shaders = {};
+  }
   state.winrt_device = nullptr;
   if (state.d3d_context) {
     utils::graphics::d3d::cleanup_d3d_context(*state.d3d_context);
