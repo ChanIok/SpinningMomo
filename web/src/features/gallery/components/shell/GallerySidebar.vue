@@ -459,6 +459,19 @@ function handleSidebarContextMenu(event: MouseEvent) {
   event.preventDefault()
 }
 
+// 鼠标按下和触摸轻点都会在聚焦前触发 mousedown，触摸滚动则不会。
+// 标记只跟随本次焦点，避免暗房审片快捷键让侧栏重新出现焦点框。
+function handleNavigationMouseDown(event: MouseEvent) {
+  if (event.button !== 0 || !(event.target instanceof Element)) return
+  event.target.closest('[data-gallery-nav]')?.setAttribute('data-pointer-focus', '')
+}
+
+function handleNavigationFocusOut(event: FocusEvent) {
+  if (event.target instanceof Element) {
+    event.target.removeAttribute('data-pointer-focus')
+  }
+}
+
 async function openPreferences() {
   if (overlayHistory.snapshot.value.overlay === 'folder') {
     await overlayHistory.closeFolderDrawer()
@@ -486,6 +499,8 @@ onMounted(() => {
 <template>
   <div
     class="flex h-full flex-col select-none"
+    @mousedown.capture="handleNavigationMouseDown"
+    @focusout="handleNavigationFocusOut"
     @dragover="handleSidebarDragOver"
     @drop="handleSidebarDrop"
     @contextmenu="handleSidebarContextMenu"
@@ -519,10 +534,10 @@ onMounted(() => {
     <div class="p-4 pb-1">
       <button
         type="button"
+        data-gallery-nav
         :class="
           cn(
             'flex h-8 w-full cursor-default items-center gap-2 rounded-md px-2 text-left text-sm transition-colors duration-200 ease-out outline-none',
-            'focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-offset-2',
             isAllMediaSelected
               ? 'bg-sidebar-accent font-medium text-primary hover:text-primary [&_svg]:text-primary'
               : 'text-sidebar-foreground hover:bg-sidebar-hover hover:text-sidebar-accent-foreground'
@@ -745,3 +760,10 @@ onMounted(() => {
     />
   </div>
 </template>
+
+<style scoped>
+:deep([data-gallery-nav]:focus-visible:not([data-pointer-focus])) {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+</style>

@@ -241,10 +241,10 @@ function handleDrop(event: DragEvent) {
       <ContextMenuTrigger as-child>
         <button
           type="button"
+          data-gallery-nav
           :class="
             cn(
               'group relative flex h-8 w-full cursor-default items-center justify-between rounded-md border-0 bg-transparent px-0 text-left text-sm transition-colors duration-200 ease-out outline-none',
-              'focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-offset-2',
               isDragOver ? 'bg-primary/12 text-primary' : '',
               selectedFolder === folder.id
                 ? 'bg-sidebar-accent font-medium text-primary hover:text-primary [&_svg]:text-primary'

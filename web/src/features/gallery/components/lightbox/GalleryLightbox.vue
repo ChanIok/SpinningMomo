@@ -911,6 +911,13 @@ function handleKeydown(event: KeyboardEvent) {
 
   if (!keyboardContext.canHandleShortcut(event, 'lightbox')) return
 
+  // 切换文件夹时，查询完成并重定位前仍可能保留旧选区；只暂停写操作，不阻断浏览。
+  const canEditSelection =
+    store.queryStatus === 'idle' &&
+    store.selection.selectedIds.size > 0 &&
+    currentAsset.value !== null &&
+    currentAsset.value.id === store.selection.activeAssetId
+
   if ((event.ctrlKey || event.metaKey) && event.shiftKey) {
     const key = event.key.toLowerCase()
     if (key === 'c') {
@@ -920,6 +927,7 @@ function handleKeydown(event: KeyboardEvent) {
     }
     if (key === 'v') {
       event.preventDefault()
+      if (!canEditSelection) return
       void assetActions.pasteCopiedTagsToSelection()
       return
     }
@@ -983,28 +991,18 @@ function handleKeydown(event: KeyboardEvent) {
       return
     case '0':
       event.preventDefault()
+      if (!canEditSelection) return
       // 让 0~5 与 Lightroom 的审片习惯保持一致；缩放切换改由 Z 负责。
       void assetActions.clearSelectedAssetsRating()
       return
     case '1':
-      event.preventDefault()
-      void assetActions.setSelectedAssetsRating(1)
-      return
     case '2':
-      event.preventDefault()
-      void assetActions.setSelectedAssetsRating(2)
-      return
     case '3':
-      event.preventDefault()
-      void assetActions.setSelectedAssetsRating(3)
-      return
     case '4':
-      event.preventDefault()
-      void assetActions.setSelectedAssetsRating(4)
-      return
     case '5':
       event.preventDefault()
-      void assetActions.setSelectedAssetsRating(5)
+      if (!canEditSelection) return
+      void assetActions.setSelectedAssetsRating(Number(event.key))
       return
     case 'z':
     case 'Z':
@@ -1024,6 +1022,7 @@ function handleKeydown(event: KeyboardEvent) {
     case 'x':
     case 'X':
       event.preventDefault()
+      if (!canEditSelection) return
       if (currentAsset.value?.reviewFlag === 'rejected') {
         void assetActions.clearSelectedAssetsRejected()
       } else {
@@ -1035,7 +1034,7 @@ function handleKeydown(event: KeyboardEvent) {
         event.preventDefault()
         return
       }
-      if (store.selection.selectedIds.size > 0) {
+      if (canEditSelection) {
         event.preventDefault()
         void assetActions.requestDeleteAssets()
       }

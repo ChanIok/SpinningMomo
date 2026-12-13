@@ -91,6 +91,7 @@ export function provideGalleryKeyboardContext() {
     }
     if (target.closest(OVERLAY_SELECTOR)) return
 
+    // 侧栏等导航区域继承页面当前的浏览模式，详情面板等独立区域以最近的声明为准。
     const scope = target
       .closest('[data-gallery-keyboard-scope]')
       ?.getAttribute('data-gallery-keyboard-scope')

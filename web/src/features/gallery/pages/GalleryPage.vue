@@ -400,7 +400,7 @@ onUnmounted(() => {
 
 <template>
   <div
-    data-gallery-keyboard-scope="gallery"
+    :data-gallery-keyboard-scope="galleryStore.lightbox.isOpen ? 'lightbox' : 'gallery'"
     class="h-full w-full"
     :class="isCompactWindow ? 'p-0' : 'p-1 pt-0'"
   >
