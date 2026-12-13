@@ -18,34 +18,6 @@
 
 namespace extensions::infinity_nikki::asset_service {
 
-auto trim_ascii_copy(std::string_view value) -> std::string {
-  auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
-
-  std::size_t start = 0;
-  while (start < value.size() && is_space(static_cast<unsigned char>(value[start]))) {
-    ++start;
-  }
-
-  std::size_t end = value.size();
-  while (end > start && is_space(static_cast<unsigned char>(value[end - 1]))) {
-    --end;
-  }
-
-  return std::string(value.substr(start, end - start));
-}
-
-struct PhotoMapPointWithWorldRecord {
-  std::int64_t asset_id;
-  std::string name;
-  std::optional<std::string> hash;
-  std::optional<std::int64_t> file_created_at;
-  double nikki_loc_x;
-  double nikki_loc_y;
-  std::optional<double> nikki_loc_z;
-  std::optional<std::int64_t> world_id;
-  std::optional<std::string> user_world_id;
-};
-
 // 数据库保存合照 JSON，RPC 返回结构化字段；不让 SQL 映射器承担 JSON 解析。
 struct InfinityNikkiExtractedParamsRow {
   std::optional<std::string> camera_params;
@@ -79,6 +51,42 @@ struct InfinityNikkiExtractedParamsRow {
   std::optional<std::int64_t> photo_mode;
   std::optional<std::string> multiplayer_json;
 };
+
+struct InfinityNikkiUserRecordRow {
+  std::string record_key;
+  std::string record_value;
+};
+
+struct SameOutfitDyeCodeFillStatsRow {
+  std::int64_t matched_count = 0;
+  std::int64_t fillable_count = 0;
+  std::int64_t recorded_count = 0;
+};
+
+struct InfinityNikkiSourceOutfitDyeStateRow {
+  std::optional<std::string> nikki_diy_json;
+  std::int64_t clothes_count = 0;
+};
+
+struct AssetIdRow {
+  std::int64_t asset_id = 0;
+};
+
+auto trim_ascii_copy(std::string_view value) -> std::string {
+  auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
+
+  std::size_t start = 0;
+  while (start < value.size() && is_space(static_cast<unsigned char>(value[start]))) {
+    ++start;
+  }
+
+  std::size_t end = value.size();
+  while (end > start && is_space(static_cast<unsigned char>(value[end - 1]))) {
+    --end;
+  }
+
+  return std::string(value.substr(start, end - start));
+}
 
 auto to_extracted_params(const InfinityNikkiExtractedParamsRow& row)
     -> std::expected<InfinityNikkiExtractedParams, std::string> {
@@ -126,26 +134,6 @@ auto to_extracted_params(const InfinityNikkiExtractedParamsRow& row)
   };
 }
 
-struct InfinityNikkiUserRecordRow {
-  std::string record_key;
-  std::string record_value;
-};
-
-struct SameOutfitDyeCodeFillStatsRow {
-  std::int64_t matched_count = 0;
-  std::int64_t fillable_count = 0;
-  std::int64_t recorded_count = 0;
-};
-
-struct InfinityNikkiSourceOutfitDyeStateRow {
-  std::optional<std::string> nikki_diy_json;
-  std::int64_t clothes_count = 0;
-};
-
-struct AssetIdRow {
-  std::int64_t asset_id = 0;
-};
-
 auto read_user_record(core::AppState& app_state, std::int64_t asset_id)
     -> std::expected<InfinityNikkiUserRecord, std::string> {
   auto rows_result = core::database::query<InfinityNikkiUserRecordRow>(app_state,
@@ -174,67 +162,6 @@ auto read_user_record(core::AppState& app_state, std::int64_t asset_id)
 
 auto has_user_record_value(const InfinityNikkiUserRecord& record) -> bool {
   return record.dye_code.has_value() || record.world_id.has_value();
-}
-
-struct ResolvedPhotoWorld {
-  const InfinityNikkiMapWorld* auto_world = nullptr;
-  const InfinityNikkiMapWorld* world = nullptr;
-  std::optional<std::string> user_world_id;
-};
-
-// 照片自带的世界是事实；只有缺少它时，才使用用户修正或坐标推断。
-// 未收录的解码世界不回退到其他世界，避免生成错误地图点。
-auto resolve_photo_world(const InfinityNikkiMapConfig& map_config,
-                         const std::optional<std::int64_t>& decoded_world_id,
-                         const std::optional<std::string>& user_world_id,
-                         const std::optional<world_area::GamePoint>& game_point)
-    -> ResolvedPhotoWorld {
-  if (decoded_world_id.has_value()) {
-    const auto* world = world_area::find_world(map_config, std::to_string(*decoded_world_id));
-    return ResolvedPhotoWorld{.auto_world = world, .world = world};
-  }
-
-  const auto* auto_world = game_point.has_value()
-                               ? world_area::resolve_world_or_default(map_config, *game_point)
-                               : nullptr;
-  if (user_world_id.has_value()) {
-    if (const auto* world = world_area::find_world(map_config, *user_world_id); world != nullptr) {
-      return ResolvedPhotoWorld{
-          .auto_world = auto_world, .world = world, .user_world_id = world->world_id};
-    }
-  }
-  return ResolvedPhotoWorld{.auto_world = auto_world, .world = auto_world};
-}
-
-auto build_map_area(const InfinityNikkiMapConfig& map_config,
-                    const std::optional<InfinityNikkiExtractedParams>& extracted,
-                    const InfinityNikkiUserRecord& user_record)
-    -> std::optional<InfinityNikkiMapArea> {
-  if (!extracted.has_value()) {
-    return std::nullopt;
-  }
-
-  std::optional<world_area::GamePoint> game_point;
-  if (extracted->nikki_loc_x.has_value() && extracted->nikki_loc_y.has_value()) {
-    game_point = world_area::GamePoint{
-        .x = *extracted->nikki_loc_x,
-        .y = *extracted->nikki_loc_y,
-        .z = extracted->nikki_loc_z,
-    };
-  }
-  const auto resolved =
-      resolve_photo_world(map_config, extracted->world_id, user_record.world_id, game_point);
-  if (resolved.world == nullptr || resolved.auto_world == nullptr) {
-    return std::nullopt;
-  }
-
-  return InfinityNikkiMapArea{
-      .auto_world_id = resolved.auto_world->world_id,
-      .auto_official_world_id = resolved.auto_world->official_world_id,
-      .user_world_id = resolved.user_world_id,
-      .world_id = resolved.world->world_id,
-      .official_world_id = resolved.world->official_world_id,
-  };
 }
 
 auto upsert_user_record_key(core::AppState& app_state, std::int64_t asset_id,
@@ -405,8 +332,7 @@ auto query_same_outfit_dye_code_target_asset_ids(
 }
 
 // 查询指定世界下的照片地图点位。
-// 加载远端地图配置后，对每个点位进行世界归属判定和坐标变换，
-// 只返回属于请求 world_id 的点位，且每个点位已包含 lat/lng。
+// SQL 先按图库条件筛选候选照片，再由 world_area 统一判定世界归属并转换坐标。
 auto query_photo_map_points(core::AppState& app_state, const QueryPhotoMapPointsParams& params)
     -> asio::awaitable<std::expected<std::vector<PhotoMapPoint>, std::string>> {
   auto where_result =
@@ -447,67 +373,13 @@ auto query_photo_map_points(core::AppState& app_state, const QueryPhotoMapPoints
   )",
                                 where_clause);
 
-  auto result = core::database::query<PhotoMapPointWithWorldRecord>(app_state, sql, query_params);
+  auto result =
+      core::database::query<world_area::PhotoMapPointWithWorldRecord>(app_state, sql, query_params);
   if (!result) {
     co_return std::unexpected("Failed to query photo map points: " + result.error());
   }
 
-  const auto world_id = world_area::normalize_world_id(params.world_id);
-  if (world_id.empty()) {
-    co_return std::vector<PhotoMapPoint>{};
-  }
-
-  auto map_config_result = co_await world_area::load_map_config(app_state);
-  if (!map_config_result) {
-    co_return std::unexpected(map_config_result.error());
-  }
-  const auto& map_config = map_config_result.value();
-  const auto* requested_world = world_area::find_world(map_config, world_id);
-  if (requested_world == nullptr) {
-    co_return std::vector<PhotoMapPoint>{};
-  }
-
-  std::vector<PhotoMapPoint> filtered_points;
-  filtered_points.reserve(result->size());
-
-  for (const auto& point : result.value()) {
-    const world_area::GamePoint game_point{
-        .x = point.nikki_loc_x,
-        .y = point.nikki_loc_y,
-        .z = point.nikki_loc_z,
-    };
-
-    const auto resolved =
-        resolve_photo_world(map_config, point.world_id, point.user_world_id, game_point);
-    const auto* resolved_world = resolved.world;
-    // 只保留属于请求世界的点位。
-    if (resolved_world == nullptr || resolved_world->world_id != requested_world->world_id) {
-      continue;
-    }
-
-    // 将游戏坐标变换为地图经纬度，前端可直接用于标记点位。
-    const auto map_coordinate =
-        world_area::transform_game_to_map_coordinates(game_point, *resolved_world);
-    if (!map_coordinate) {
-      co_return std::unexpected(map_coordinate.error());
-    }
-
-    filtered_points.push_back(PhotoMapPoint{
-        .asset_id = point.asset_id,
-        .name = point.name,
-        .hash = point.hash,
-        .file_created_at = point.file_created_at,
-        .nikki_loc_x = point.nikki_loc_x,
-        .nikki_loc_y = point.nikki_loc_y,
-        .nikki_loc_z = point.nikki_loc_z,
-        .lat = map_coordinate->lat,
-        .lng = map_coordinate->lng,
-        .world_id = resolved_world->world_id,
-        .official_world_id = resolved_world->official_world_id,
-    });
-  }
-
-  co_return filtered_points;
+  co_return co_await world_area::project_photo_points(app_state, params.world_id, result.value());
 }
 
 auto get_details(core::AppState& app_state, const GetInfinityNikkiDetailsParams& params)
@@ -575,12 +447,12 @@ auto get_details(core::AppState& app_state, const GetInfinityNikkiDetailsParams&
   if (extracted.has_value() &&
       (extracted->world_id.has_value() ||
        (extracted->nikki_loc_x.has_value() && extracted->nikki_loc_y.has_value()))) {
-    auto map_config_result = co_await world_area::load_map_config(app_state);
-    if (map_config_result) {
-      map_area = build_map_area(map_config_result.value(), extracted, user_record);
+    auto area = co_await world_area::resolve_map_area(app_state, *extracted, user_record);
+    if (area) {
+      map_area = std::move(area.value());
     } else {
       Logger().warn("Skip Infinity Nikki map area details because map config failed: {}",
-                    map_config_result.error());
+                    area.error());
     }
   }
 
@@ -647,7 +519,7 @@ auto get_dye_code_asset_ids(core::AppState& app_state, const GetDyeCodeAssetIdsP
 // 暴露给 RPC 层的地图配置获取入口，供前端直接调用。
 auto get_map_config(core::AppState& app_state)
     -> asio::awaitable<std::expected<InfinityNikkiMapConfig, std::string>> {
-  co_return co_await world_area::load_map_config(app_state);
+  return world_area::get_map_config(app_state);
 }
 
 auto get_metadata_names(core::AppState& app_state,

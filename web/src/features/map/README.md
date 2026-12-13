@@ -18,9 +18,9 @@
 
 ## 远端地图配置
 
-- 后端入口：`Extensions.InfinityNikki.WorldArea` 请求 `https://api.infinitymomo.com/api/v1/map.json`，解析后以内存 TTL 缓存。
-- JSON 是地图数据的唯一来源，客户端不再保留旧区域硬编码；首次加载失败时地图点位查询失败并显示空点位，详情页只省略区域增强信息。
-- 进程内已有成功配置后，后续刷新失败会继续使用上一份远端缓存。
+- 后端 `world_area` 优先加载应用数据目录下的 `cache/infinity_nikki/map.json`，来源为 `https://api.infinitymomo.com/api/v1/map.json`。
+- 每次运行首次使用时检查文件时间；超过 6 小时仍立即使用有效配置，并在后台更新一次。前端只合并并发 RPC，后续查询可获得新配置。
+- 无有效文件时等待下载。下载失败则地图点位查询失败并显示空点位，详情页仅省略区域增强信息；5 分钟后可按需重试。
 - 配置 JSON 使用 camelCase；至少包含：`schemaVersion`、`defaultWorldId`、`worlds[]`；每个 world 包含 `worldId`、`officialWorldId`、`name`、`coordinate`、`rules[].polygon` 与可选 `rules[].zRange`。C++ 内部结构仍使用 snake_case，通过 `rfl::SnakeCaseToCamelCase` 解析。
 
 ## 前端目录职责

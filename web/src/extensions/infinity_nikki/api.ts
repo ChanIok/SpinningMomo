@@ -16,7 +16,7 @@ import type {
   SetInfinityNikkiWorldRecordParams,
 } from './types'
 
-let mapConfigCache: InfinityNikkiMapConfig | null = null
+// 只合并并发查询，后续调用可取到后端刷新后的配置。
 let mapConfigPromise: Promise<InfinityNikkiMapConfig> | null = null
 
 export async function queryPhotoMapPoints(
@@ -26,18 +26,11 @@ export async function queryPhotoMapPoints(
 }
 
 export async function getInfinityNikkiMapConfig(): Promise<InfinityNikkiMapConfig> {
-  if (mapConfigCache) {
-    return mapConfigCache
-  }
   if (mapConfigPromise) {
     return mapConfigPromise
   }
 
   mapConfigPromise = call<InfinityNikkiMapConfig>('extensions.infinityNikki.getMapConfig', {})
-    .then((result) => {
-      mapConfigCache = result
-      return result
-    })
     .catch((error) => {
       console.error('[ext:nikki] Failed to get map config:', error)
       throw error

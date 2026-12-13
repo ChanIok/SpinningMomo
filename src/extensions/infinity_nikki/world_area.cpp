@@ -5,54 +5,37 @@
 #include "vendor/asio.hpp"
 #include "vendor/rfl.hpp"
 
-#include "core/http_client/http_client.hpp"
-#include "core/http_client/types.hpp"
 #include "core/state/app_state.hpp"
+#include "extensions/infinity_nikki/remote_data.hpp"
 #include "extensions/infinity_nikki/types.hpp"
-#include "utils/logger/logger.hpp"
 
 namespace extensions::infinity_nikki::world_area {
 
-// 远端地图配置的来源地址和内存缓存有效期。
-// 配置包含所有世界的 polygon 区域、坐标变换参数和官方 world_id 映射，
-// 替代原先硬编码在源码中的规则。
-constexpr std::string_view kMapConfigUrl = "https://api.infinitymomo.com/api/v1/map.json";
-constexpr auto kMapConfigTtl = std::chrono::hours(6);
-// 远端刷新失败后，在该时长内不再发起 HTTP（直接返回错误或旧缓存）。
-constexpr auto kMapConfigRefreshSuppressDuration = std::chrono::minutes(5);
-constexpr int kMapConfigConnectTimeoutMs = 3'000;
-constexpr int kMapConfigReceiveTimeoutMs = 5'000;
+namespace {
 
-// 进程级单例缓存。首次加载失败时返回错误；后续刷新失败时回退到上一次成功缓存。
-struct MapConfigCache {
-  std::mutex mutex;
-  std::optional<InfinityNikkiMapConfig> cached_config;
-  std::chrono::steady_clock::time_point last_updated = std::chrono::steady_clock::time_point::min();
-  bool refresh_failed = false;
-  std::chrono::steady_clock::time_point refresh_failed_at =
-      std::chrono::steady_clock::time_point::min();
-  std::string last_refresh_error;
+// 各世界的区域多边形、坐标变换参数和官方 world_id 映射由远端配置提供，
+// 客户端不再硬编码这些规则。
+constexpr std::string_view kMapConfigUrl = "https://api.infinitymomo.com/api/v1/map.json";
+
+// 游戏内原始坐标（来自照片 EXIF 提取）。
+struct GamePoint {
+  double x = 0.0;
+  double y = 0.0;
+  std::optional<double> z;
 };
 
-auto map_config_cache() -> MapConfigCache& {
-  static MapConfigCache cache;
-  return cache;
-}
+// 经过坐标变换后的地图经纬度，可直接用于 Leaflet 等地图引擎。
+struct MapCoordinate {
+  double lat = 0.0;
+  double lng = 0.0;
+};
 
-auto is_cached_config_fresh(const MapConfigCache& cache) -> bool {
-  if (!cache.cached_config.has_value()) {
-    return false;
-  }
-  return (std::chrono::steady_clock::now() - cache.last_updated) < kMapConfigTtl;
-}
-
-auto is_refresh_suppressed(const MapConfigCache& cache) -> bool {
-  if (!cache.refresh_failed) {
-    return false;
-  }
-  return (std::chrono::steady_clock::now() - cache.refresh_failed_at) <
-         kMapConfigRefreshSuppressDuration;
-}
+// 自动判定和最终生效的世界可能不同。两个指针都只在配置读锁内有效。
+struct ResolvedPhotoWorld {
+  const InfinityNikkiMapWorld* auto_world = nullptr;
+  const InfinityNikkiMapWorld* world = nullptr;
+  std::optional<std::string> user_world_id;
+};
 
 auto trim_ascii_copy(std::string_view value) -> std::string {
   auto is_space = [](unsigned char ch) { return std::isspace(ch) != 0; };
@@ -68,16 +51,6 @@ auto trim_ascii_copy(std::string_view value) -> std::string {
   }
 
   return std::string(value.substr(start, end - start));
-}
-
-// 将 world_id 标准化为纯数字主版本（去掉小数点及之后的部分，如 "10000001.1" → "10000001"）。
-// 数据库和远端配置中的 world_id 可能带有版本号后缀，统一去掉以进行匹配。
-auto normalize_world_id(std::string_view world_id) -> std::string {
-  auto normalized_world_id = trim_ascii_copy(world_id);
-  if (const auto dot_pos = normalized_world_id.find('.'); dot_pos != std::string::npos) {
-    normalized_world_id = normalized_world_id.substr(0, dot_pos);
-  }
-  return normalized_world_id;
 }
 
 // 标准化官方 world_id（保留版本号，只去除首尾空白和包裹双引号）。
@@ -223,6 +196,7 @@ auto validate_and_normalize_config(InfinityNikkiMapConfig config)
   return config;
 }
 
+// 本地文件和远端响应共用校验规则，避免不支持的版本或损坏的配置参与区域判定。
 auto parse_map_config_payload(const std::string& body)
     -> std::expected<InfinityNikkiMapConfig, std::string> {
   auto parsed =
@@ -235,78 +209,14 @@ auto parse_map_config_payload(const std::string& body)
   return validate_and_normalize_config(std::move(parsed.value()));
 }
 
-// 从远端拉取地图配置 JSON 并解析、校验。
-auto fetch_and_parse_map_config(core::AppState& app_state)
-    -> asio::awaitable<std::expected<InfinityNikkiMapConfig, std::string>> {
-  core::http_client::Request request{
-      .method = "GET",
-      .url = std::string(kMapConfigUrl),
-      .headers = {core::http_client::Header{.name = "Accept", .value = "application/json"}},
-      .connect_timeout_ms = kMapConfigConnectTimeoutMs,
-      .receive_timeout_ms = kMapConfigReceiveTimeoutMs,
-  };
-
-  auto response = co_await core::http_client::fetch(app_state, request);
-  if (!response) {
-    co_return std::unexpected("Failed to fetch Infinity Nikki map config: " + response.error());
-  }
-
-  if (response->status_code < 200 || response->status_code >= 300) {
-    co_return std::unexpected("Infinity Nikki map config returned non-2xx response: " +
-                              std::to_string(response->status_code));
-  }
-
-  co_return parse_map_config_payload(response->body);
+// 照片详情、地图点位和配置 RPC 共用一份进程级配置。
+auto map_config_resource() -> remote_data::Resource<InfinityNikkiMapConfig>& {
+  static remote_data::Resource<InfinityNikkiMapConfig> resource{
+      .filename = "map.json", .url = kMapConfigUrl, .parse = parse_map_config_payload};
+  return resource;
 }
 
-// 带 TTL 缓存的地图配置加载入口。
-// 缓存命中直接返回；未命中则拉取远端配置；
-// 拉取失败时标记 refresh_failed，抑制期内跳过后续 HTTP；
-// 若有旧缓存则回退使用（降级），否则返回错误。
-auto load_map_config(core::AppState& app_state)
-    -> asio::awaitable<std::expected<InfinityNikkiMapConfig, std::string>> {
-  auto& cache = map_config_cache();
-
-  {
-    std::lock_guard<std::mutex> lock(cache.mutex);
-    if (is_cached_config_fresh(cache)) {
-      co_return *cache.cached_config;
-    }
-    if (is_refresh_suppressed(cache)) {
-      if (cache.cached_config.has_value()) {
-        co_return *cache.cached_config;
-      }
-      co_return std::unexpected(cache.last_refresh_error.empty()
-                                    ? "Infinity Nikki map config refresh is suppressed"
-                                    : cache.last_refresh_error);
-    }
-  }
-
-  auto fetched = co_await fetch_and_parse_map_config(app_state);
-  if (!fetched) {
-    std::lock_guard<std::mutex> lock(cache.mutex);
-    cache.refresh_failed = true;
-    cache.refresh_failed_at = std::chrono::steady_clock::now();
-    cache.last_refresh_error = fetched.error();
-    if (cache.cached_config.has_value()) {
-      Logger().warn("Use stale Infinity Nikki map config because refresh failed: {}",
-                    fetched.error());
-      co_return *cache.cached_config;
-    }
-    co_return std::unexpected(cache.last_refresh_error);
-  }
-
-  {
-    std::lock_guard<std::mutex> lock(cache.mutex);
-    cache.refresh_failed = false;
-    cache.last_refresh_error.clear();
-    cache.cached_config = fetched.value();
-    cache.last_updated = std::chrono::steady_clock::now();
-    co_return *cache.cached_config;
-  }
-}
-
-// 根据 world_id 查找世界配置，返回指针（未找到返回 nullptr）。
+// 按标准化后的 world_id 精确查找；未收录时返回 nullptr，由调用方决定是否回退。
 auto find_world(const InfinityNikkiMapConfig& config, std::string_view world_id)
     -> const InfinityNikkiMapWorld* {
   const auto normalized_world_id = normalize_world_id(world_id);
@@ -381,6 +291,28 @@ auto resolve_world_or_default(const InfinityNikkiMapConfig& config, const GamePo
   return find_world(config, config.default_world_id);
 }
 
+// 照片自带的世界是事实；只有缺少它时，才使用用户修正或坐标推断。
+// 未收录的解码世界不回退到其他世界，避免生成错误地图点。
+auto resolve_photo_world(const InfinityNikkiMapConfig& map_config,
+                         const std::optional<std::int64_t>& decoded_world_id,
+                         const std::optional<std::string>& user_world_id,
+                         const std::optional<GamePoint>& game_point) -> ResolvedPhotoWorld {
+  if (decoded_world_id.has_value()) {
+    const auto* world = find_world(map_config, std::to_string(*decoded_world_id));
+    return ResolvedPhotoWorld{.auto_world = world, .world = world};
+  }
+
+  const auto* auto_world =
+      game_point.has_value() ? resolve_world_or_default(map_config, *game_point) : nullptr;
+  if (user_world_id.has_value()) {
+    if (const auto* world = find_world(map_config, *user_world_id); world != nullptr) {
+      return ResolvedPhotoWorld{
+          .auto_world = auto_world, .world = world, .user_world_id = world->world_id};
+    }
+  }
+  return ResolvedPhotoWorld{.auto_world = auto_world, .world = auto_world};
+}
+
 // 将游戏坐标通过线性变换转为地图经纬度。
 // 官方地图的经纬度约定与游戏坐标轴向相反，所以 map_x → lng, map_y → lat。
 auto transform_game_to_map_coordinates(const GamePoint& point, const InfinityNikkiMapWorld& world)
@@ -396,6 +328,127 @@ auto transform_game_to_map_coordinates(const GamePoint& point, const InfinityNik
       .lat = map_y,
       .lng = map_x,
   };
+}
+
+}  // namespace
+
+// 将 world_id 标准化为纯数字主版本（去掉小数点及之后的部分，如 "10000001.1" → "10000001"）。
+// 数据库和远端配置中的 world_id 可能带有版本号后缀，统一去掉以进行匹配。
+auto normalize_world_id(std::string_view world_id) -> std::string {
+  auto normalized_world_id = trim_ascii_copy(world_id);
+  if (const auto dot_pos = normalized_world_id.find('.'); dot_pos != std::string::npos) {
+    normalized_world_id = normalized_world_id.substr(0, dot_pos);
+  }
+  return normalized_world_id;
+}
+
+auto resolve_map_area(core::AppState& app_state, const InfinityNikkiExtractedParams& extracted,
+                      const InfinityNikkiUserRecord& user_record)
+    -> asio::awaitable<std::expected<std::optional<InfinityNikkiMapArea>, std::string>> {
+  auto& resource = map_config_resource();
+  auto loaded = co_await remote_data::ensure_loaded(app_state, resource);
+  if (!loaded) {
+    co_return std::unexpected(loaded.error());
+  }
+
+  std::optional<GamePoint> game_point;
+  if (extracted.nikki_loc_x.has_value() && extracted.nikki_loc_y.has_value()) {
+    game_point = GamePoint{
+        .x = *extracted.nikki_loc_x,
+        .y = *extracted.nikki_loc_y,
+        .z = extracted.nikki_loc_z,
+    };
+  }
+  std::shared_lock lock(resource.mutex);
+  const auto resolved = resolve_photo_world(resource.data.value(), extracted.world_id,
+                                            user_record.world_id, game_point);
+  if (resolved.world == nullptr || resolved.auto_world == nullptr) {
+    co_return std::optional<InfinityNikkiMapArea>{};
+  }
+
+  co_return std::optional{InfinityNikkiMapArea{
+      .auto_world_id = resolved.auto_world->world_id,
+      .auto_official_world_id = resolved.auto_world->official_world_id,
+      .user_world_id = resolved.user_world_id,
+      .world_id = resolved.world->world_id,
+      .official_world_id = resolved.world->official_world_id,
+  }};
+}
+
+auto project_photo_points(core::AppState& app_state, std::string_view requested_world_id,
+                          const std::vector<PhotoMapPointWithWorldRecord>& points)
+    -> asio::awaitable<std::expected<std::vector<PhotoMapPoint>, std::string>> {
+  const auto world_id = normalize_world_id(requested_world_id);
+  if (world_id.empty()) {
+    co_return std::vector<PhotoMapPoint>{};
+  }
+
+  auto& resource = map_config_resource();
+  auto loaded = co_await remote_data::ensure_loaded(app_state, resource);
+  if (!loaded) {
+    co_return std::unexpected(loaded.error());
+  }
+
+  // 一批点位使用同一版规则，所有世界指针都在读锁释放前用完。
+  std::shared_lock lock(resource.mutex);
+  const auto& map_config = resource.data.value();
+  const auto* requested_world = find_world(map_config, world_id);
+  if (requested_world == nullptr) {
+    co_return std::vector<PhotoMapPoint>{};
+  }
+
+  std::vector<PhotoMapPoint> filtered_points;
+  filtered_points.reserve(points.size());
+
+  for (const auto& point : points) {
+    const GamePoint game_point{
+        .x = point.nikki_loc_x,
+        .y = point.nikki_loc_y,
+        .z = point.nikki_loc_z,
+    };
+
+    const auto resolved =
+        resolve_photo_world(map_config, point.world_id, point.user_world_id, game_point);
+    const auto* resolved_world = resolved.world;
+    // 只保留属于请求世界的点位。
+    if (resolved_world == nullptr || resolved_world->world_id != requested_world->world_id) {
+      continue;
+    }
+
+    // 将游戏坐标变换为地图经纬度，前端可直接用于标记点位。
+    const auto map_coordinate = transform_game_to_map_coordinates(game_point, *resolved_world);
+    if (!map_coordinate) {
+      co_return std::unexpected(map_coordinate.error());
+    }
+
+    filtered_points.push_back(PhotoMapPoint{
+        .asset_id = point.asset_id,
+        .name = point.name,
+        .hash = point.hash,
+        .file_created_at = point.file_created_at,
+        .nikki_loc_x = point.nikki_loc_x,
+        .nikki_loc_y = point.nikki_loc_y,
+        .nikki_loc_z = point.nikki_loc_z,
+        .lat = map_coordinate->lat,
+        .lng = map_coordinate->lng,
+        .world_id = resolved_world->world_id,
+        .official_world_id = resolved_world->official_world_id,
+    });
+  }
+
+  co_return filtered_points;
+}
+
+auto get_map_config(core::AppState& app_state)
+    -> asio::awaitable<std::expected<InfinityNikkiMapConfig, std::string>> {
+  auto& resource = map_config_resource();
+  auto loaded = co_await remote_data::ensure_loaded(app_state, resource);
+  if (!loaded) {
+    co_return std::unexpected(loaded.error());
+  }
+
+  std::shared_lock lock(resource.mutex);
+  co_return resource.data.value();
 }
 
 }  // namespace extensions::infinity_nikki::world_area
