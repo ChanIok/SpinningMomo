@@ -4,6 +4,7 @@
   "menu.app_main": "Main UI",
   "menu.adb_mode": "ADB Mode",
   "menu.external_album_open_folder": "Game Album",
+  "menu.composition_guides_toggle": "Composition guides",
   "menu.letterbox_toggle": "Letterbox",
   "menu.output_open_folder": "Output Folder",
   "menu.overlay_toggle": "Overlay",

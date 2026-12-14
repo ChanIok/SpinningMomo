@@ -6,6 +6,7 @@
 #include "vendor/windows.hpp"
 #include "vendor/windows/d3d11.hpp"
 
+#include "features/composition_guides/rendering.hpp"
 #include "utils/display/display.hpp"
 #include "utils/graphics/capture.hpp"
 #include "utils/graphics/d3d.hpp"
@@ -71,6 +72,7 @@ struct CursorRendererState {
 
 // 宿主层状态：跨会话复用，停机 3 秒后延迟释放 D3D 与 WGC 资源
 struct HostState {
+  composition_guides::Layer guides;
   HWND overlay_hwnd = nullptr;
 
   utils::graphics::d3d::D3DContext d3d_context;

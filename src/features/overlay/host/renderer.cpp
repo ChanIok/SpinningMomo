@@ -7,6 +7,7 @@
 #include "vendor/windows/d3d11.hpp"
 
 #include "core/state/app_state.hpp"
+#include "features/composition_guides/rendering.hpp"
 #include "features/overlay/geometry.hpp"
 #include "features/overlay/host/shaders.hpp"
 #include "features/overlay/modes/virtual_display/cursor_renderer.hpp"
@@ -198,6 +199,18 @@ auto draw_game_quad_locked(OverlayState& overlay_state, ID3D11RenderTargetView* 
   d3d_context.context->PSSetShaderResources(0, 1, &null_srv);
 }
 
+auto draw_guides_locked(core::AppState& state) -> void {
+  auto& overlay = *state.overlay;
+  auto& host = overlay.host;
+  const auto rect = geometry::get_overlay_content_local_rect(overlay.session.layout,
+                                                              overlay.use_letterbox_mode);
+  if (!rect) return;
+  composition_guides::composite(state, host.guides, host.overlay_hwnd,
+                                rect->right - rect->left, rect->bottom - rect->top,
+                                host.d3d_context, host.shader_resources,
+                                host.shader_resources.vertex_buffer.get());
+}
+
 auto present_virtual_scene_locked(core::AppState& state) -> void {
   auto& host = state.overlay->host;
   auto& d3d_context = host.d3d_context;
@@ -219,6 +232,7 @@ auto present_virtual_scene_locked(core::AppState& state) -> void {
   ID3D11RenderTargetView* back_rtv = d3d_context.render_target.get();
   d3d_context.context->OMSetRenderTargets(1, &back_rtv, nullptr);
 
+  draw_guides_locked(state);
   modes::virtual_display::cursor_renderer::draw_cursor(state);
 
   d3d_context.swap_chain->Present(0, 0);
@@ -352,6 +366,7 @@ auto render_frame(core::AppState& state, wil::com_ptr<ID3D11Texture2D> frame_tex
   const float clear_color[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   draw_game_quad_locked(overlay_state, host.d3d_context.render_target.get(), clear_color, true);
 
+  draw_guides_locked(state);
   if (auto swap_chain = host.d3d_context.swap_chain.get()) {
     swap_chain->Present(0, 0);
   }
@@ -386,6 +401,7 @@ auto cleanup_rendering(core::AppState& state) -> void {
   auto& host = state.overlay->host;
   std::scoped_lock lock(host.render_mutex);
 
+  host.guides = {};
   host.d3d_initialized = false;
   modes::virtual_display::cursor_renderer::cleanup(state);
   release_scene_texture_locked(host);

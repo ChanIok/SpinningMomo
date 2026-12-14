@@ -469,6 +469,10 @@ export const useFunctionActions = () => {
   const resetWindowSceneSettings = async () => {
     await store.updateSettings({
       ...appSettings.value,
+      features: {
+        ...appSettings.value.features,
+        compositionGuides: { ...DEFAULT_APP_SETTINGS.features.compositionGuides },
+      },
       window: {
         ...appSettings.value.window,
         monitorDevicePath: DEFAULT_APP_SETTINGS.window.monitorDevicePath,

@@ -61,6 +61,19 @@ struct BackgroundRemoveResult {
   bool removed = false;
 };
 
+struct CompositionGuidesSettings {
+  bool enabled = false;
+  bool thirds = true;
+  bool center = false;
+  bool diagonals = false;
+  bool golden_ratio = false;
+  bool golden_spiral = false;
+  std::string spiral_direction = "topRight";
+  std::string frame_ratio = "none";
+
+  bool operator==(const CompositionGuidesSettings&) const = default;
+};
+
 // 完整的应用设置（重构后的结构）
 struct AppSettings {
   int version = CURRENT_SETTINGS_VERSION;
@@ -102,6 +115,11 @@ struct AppSettings {
         int modifiers = 0;  // 无修饰键
         int key = 0x77;     // VK_F8 (F8)
       } recording;
+
+      struct CompositionGuides {
+        int modifiers = 0;
+        int key = 0;
+      } composition_guides;
     } hotkey;
 
     // 语言设置
@@ -135,6 +153,7 @@ struct AppSettings {
 
   // features 分组 - 功能特性设置
   struct Features {
+    CompositionGuidesSettings composition_guides;
     std::string output_dir_path = "";  // 统一输出目录（截图+录制），空=默认 Videos/SpinningMomo
     bool organize_output_by_window_title = false;  // 按目标窗口标题创建输出子目录
     std::string external_album_path = "";          // 外部游戏相册目录路径（为空时回退到输出目录）
@@ -222,7 +241,7 @@ struct AppSettings {
           "screenshot.capture", "recording.toggle",   "preview.toggle",
           "overlay.toggle",     "window.reset",       "app.main",
           "app.exit",           "output.open_folder", "external_album.open_folder",
-          "letterbox.toggle"};
+          "letterbox.toggle", "composition_guides.toggle"};
       // 启用的比例列表（顺序即为菜单显示顺序）
       std::vector<std::string> aspect_ratios = {"21:9", "16:9", "3:2", "1:1", "3:4", "2:3", "9:16"};
       // 启用的分辨率列表（顺序即为菜单显示顺序）

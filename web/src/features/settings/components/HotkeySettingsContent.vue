@@ -21,13 +21,14 @@ const { appSettings, error, isInitialized } = storeToRefs(store)
 const {
   updateFloatingWindowHotkey,
   updateScreenshotHotkey,
+  updateCompositionGuidesHotkey,
   updateRecordingHotkey,
   resetHotkeySettings,
 } = useGeneralActions()
 const { clearError } = store
 const { t } = useI18n()
 
-type HotkeyType = 'floatingWindow' | 'screenshot' | 'recording'
+type HotkeyType = 'floatingWindow' | 'screenshot' | 'recording' | 'compositionGuides'
 
 const getHotkey = (type: HotkeyType) => {
   const hotkey = appSettings.value.app.hotkey[type]
@@ -124,6 +125,23 @@ const handleReset = async () => {
               <HotkeyRecorder
                 :value="getHotkey('recording')"
                 @change="(v) => updateRecordingHotkey(v.modifiers, v.key)"
+                class="w-36"
+              />
+            </ItemActions>
+          </Item>
+          <Item variant="surface" size="sm">
+            <ItemContent>
+              <ItemTitle>
+                {{ t('settings.general.hotkey.compositionGuides') }}
+              </ItemTitle>
+              <ItemDescription>
+                {{ t('settings.general.hotkey.compositionGuidesDescription') }}
+              </ItemDescription>
+            </ItemContent>
+            <ItemActions>
+              <HotkeyRecorder
+                :value="getHotkey('compositionGuides')"
+                @change="(v) => updateCompositionGuidesHotkey(v.modifiers, v.key)"
                 class="w-36"
               />
             </ItemActions>

@@ -23,6 +23,7 @@
 #include "extensions/infinity_nikki/map_service.hpp"
 #include "extensions/infinity_nikki/photo_service.hpp"
 #include "features/adb_mode/usecase.hpp"
+#include "features/composition_guides/usecase.hpp"
 #include "features/gallery/gallery.hpp"
 #include "features/letterbox/state.hpp"
 #include "features/recording/recording.hpp"
@@ -238,6 +239,7 @@ auto initialize_application(core::AppState& state) -> std::expected<void, std::s
     // 按设置自动检查更新（异步，不阻塞启动）
     features::update::schedule_startup_auto_update_check(state);
 
+    features::composition_guides::refresh(state);
     return {};
 
   } catch (const std::exception& e) {

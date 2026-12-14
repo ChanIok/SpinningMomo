@@ -13,6 +13,7 @@
 #include "extensions/infinity_nikki/photo_service.hpp"
 #include "extensions/infinity_nikki/task_service.hpp"
 #include "features/adb_mode/usecase.hpp"
+#include "features/composition_guides/usecase.hpp"
 #include "features/gallery/gallery.hpp"
 #include "features/settings/events.hpp"
 #include "features/settings/types.hpp"
@@ -33,6 +34,8 @@ auto has_hotkey_changes(const features::settings::AppSettings& old_settings,
          old_hotkey.floating_window.key != new_hotkey.floating_window.key ||
          old_hotkey.screenshot.modifiers != new_hotkey.screenshot.modifiers ||
          old_hotkey.screenshot.key != new_hotkey.screenshot.key ||
+         old_hotkey.composition_guides.modifiers != new_hotkey.composition_guides.modifiers ||
+         old_hotkey.composition_guides.key != new_hotkey.composition_guides.key ||
          old_hotkey.recording.modifiers != new_hotkey.recording.modifiers ||
          old_hotkey.recording.key != new_hotkey.recording.key;
 }
@@ -140,6 +143,11 @@ auto handle_settings_changed(core::AppState& state,
     }
 
     // 原生浮层统一走同一轮刷新
+    if (event.data.old_settings.features.composition_guides !=
+            event.data.new_settings.features.composition_guides ||
+        event.data.old_settings.window.target_title != event.data.new_settings.window.target_title) {
+      features::composition_guides::refresh(state);
+    }
     ui::floating_window::refresh_from_settings(state);
     ui::photography_panel::refresh_from_settings(state);
 

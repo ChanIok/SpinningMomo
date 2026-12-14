@@ -6,6 +6,7 @@
 #include "vendor/windows.hpp"
 #include "vendor/windows/d3d11.hpp"
 
+#include "features/composition_guides/rendering.hpp"
 #include "utils/graphics/capture.hpp"
 #include "utils/graphics/d3d.hpp"
 #include "utils/throttle/throttle.hpp"
@@ -95,6 +96,7 @@ struct WindowSizeState {
 
 // 渲染相关资源（跨线程访问由 render_mutex 序列化）
 struct RenderingResources {
+  composition_guides::Layer guides;
   std::mutex render_mutex;
   std::atomic<bool> initialized = false;
   // WM_SIZE 同步重入启动流程时，将调整失败原因交回调用方（仅 UI 线程读写）。

@@ -16,6 +16,7 @@
 #include "core/webview/state.hpp"
 #include "core/worker_pool/state.hpp"
 #include "features/adb_mode/state.hpp"
+#include "features/composition_guides/state.hpp"
 #include "features/gallery/state.hpp"
 #include "features/letterbox/state.hpp"
 #include "features/overlay/state.hpp"
@@ -58,6 +59,7 @@ AppState::AppState()
       context_menu(std::make_unique<ui::context_menu::ContextMenuState>()),
       notification_window(std::make_unique<ui::notification_window::NotificationWindowState>()),
       photography_panel(std::make_unique<ui::photography_panel::PhotographyPanelState>()),
+      composition_guides(std::make_unique<features::composition_guides::CompositionGuidesState>()),
       letterbox(std::make_unique<features::letterbox::LetterboxState>()),
       gallery(std::make_unique<features::gallery::GalleryState>()),
       overlay(std::make_unique<features::overlay::OverlayState>()),

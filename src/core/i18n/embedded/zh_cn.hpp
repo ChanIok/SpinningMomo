@@ -11,7 +11,7 @@
 namespace embedded_locales {
 
 // Embedded Chinese JSON content as string_view
-// Size: 6118 bytes
+// Size: 6170 bytes
 constexpr std::string_view zh_cn_json = R"EmbeddedJson({
   "version": "1.0",
 
@@ -37,6 +37,7 @@ constexpr std::string_view zh_cn_json = R"EmbeddedJson({
   "menu.photography_toggle": "高级摄影",
   "menu.preview_toggle": "预览窗",
   "menu.recording_toggle": "录制",
+  "menu.composition_guides_toggle": "构图辅助",
   "menu.letterbox_toggle": "黑边模式",
   "menu.adb_mode": "ADB模式",
 

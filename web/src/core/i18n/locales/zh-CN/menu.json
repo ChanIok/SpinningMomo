@@ -4,6 +4,7 @@
   "menu.app_main": "主界面",
   "menu.adb_mode": "ADB模式",
   "menu.external_album_open_folder": "打开游戏相册",
+  "menu.composition_guides_toggle": "构图辅助",
   "menu.letterbox_toggle": "黑边模式",
   "menu.output_open_folder": "打开输出目录",
   "menu.overlay_toggle": "叠加层",

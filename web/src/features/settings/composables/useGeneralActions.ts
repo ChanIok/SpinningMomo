@@ -128,6 +128,19 @@ export const useGeneralActions = () => {
     })
   }
 
+  const updateCompositionGuidesHotkey = async (modifiers: number, key: number) => {
+    await store.updateSettings({
+      ...appSettings.value,
+      app: {
+        ...appSettings.value.app,
+        hotkey: {
+          ...appSettings.value.app.hotkey,
+          compositionGuides: { modifiers, key },
+        },
+      },
+    })
+  }
+
   const resetGeneralSettings = async () => {
     await store.updateSettings({
       ...appSettings.value,
@@ -149,6 +162,7 @@ export const useGeneralActions = () => {
             modifiers: DEFAULT_APP_SETTINGS.app.hotkey.screenshot.modifiers,
             key: DEFAULT_APP_SETTINGS.app.hotkey.screenshot.key,
           },
+          compositionGuides: { ...DEFAULT_APP_SETTINGS.app.hotkey.compositionGuides },
           recording: {
             modifiers: DEFAULT_APP_SETTINGS.app.hotkey.recording.modifiers,
             key: DEFAULT_APP_SETTINGS.app.hotkey.recording.key,
@@ -198,6 +212,7 @@ export const useGeneralActions = () => {
             modifiers: DEFAULT_APP_SETTINGS.app.hotkey.screenshot.modifiers,
             key: DEFAULT_APP_SETTINGS.app.hotkey.screenshot.key,
           },
+          compositionGuides: { ...DEFAULT_APP_SETTINGS.app.hotkey.compositionGuides },
           recording: {
             modifiers: DEFAULT_APP_SETTINGS.app.hotkey.recording.modifiers,
             key: DEFAULT_APP_SETTINGS.app.hotkey.recording.key,
@@ -216,6 +231,7 @@ export const useGeneralActions = () => {
     updateDownloadSourceMode,
     updateFloatingWindowHotkey,
     updateScreenshotHotkey,
+    updateCompositionGuidesHotkey,
     updateRecordingHotkey,
     resetGeneralSettings,
     resetGeneralCoreSettings,

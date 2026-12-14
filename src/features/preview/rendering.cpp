@@ -8,6 +8,7 @@
 #include "vendor/windows/winerror.hpp"
 
 #include "core/state/app_state.hpp"
+#include "features/composition_guides/rendering.hpp"
 #include "features/preview/shaders.hpp"
 #include "features/preview/state.hpp"
 #include "features/preview/types.hpp"
@@ -184,6 +185,7 @@ auto cleanup_rendering(core::AppState& state) -> void {
   resources.initialized.store(false, std::memory_order_release);
   release_capture_surface_locked(resources);
 
+  resources.guides = {};
   utils::graphics::d3d::cleanup_shader_resources(resources.basic_shaders);
   utils::graphics::d3d::cleanup_shader_resources(resources.viewport_shaders);
   utils::graphics::d3d::cleanup_d3d_context(resources.d3d_context);
@@ -277,6 +279,10 @@ auto render_frame(core::AppState& state, ID3D11Texture2D* capture_texture)
   context->RSSetViewports(1, &d3d_viewport);
 
   render_basic_quad(resources, resources.capture_srv.get());
+
+  composition_guides::composite(state, resources.guides, state.preview->hwnd,
+                                client_rect.right, client_rect.bottom, resources.d3d_context,
+                                resources.basic_shaders, resources.basic_vertex_buffer.get());
 
   viewport::render_viewport_frame(state, context, resources.viewport_vertex_buffer.get(),
                                   resources.viewport_shaders);
