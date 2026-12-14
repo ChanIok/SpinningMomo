@@ -143,6 +143,7 @@ export interface AppSettings {
         modifiers: number // 无修饰键 = 0
         key: number // VK_F11 = 122
       }
+      compositionGuides: { modifiers: number; key: number }
       recording: {
         modifiers: number // 无修饰键 = 0
         key: number // VK_F8 = 119
@@ -201,6 +202,17 @@ export interface AppSettings {
       enableHdr: boolean
       saveJxr: boolean
       captureClientArea: boolean
+    }
+
+    compositionGuides: {
+      enabled: boolean
+      thirds: boolean
+      center: boolean
+      diagonals: boolean
+      goldenRatio: boolean
+      goldenSpiral: boolean
+      spiralDirection: 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight'
+      frameRatio: 'none' | '1:1' | '3:4' | '4:5' | '9:16' | '4:3' | '3:2' | '16:9' | '21:9' | '2.35:1'
     }
 
     // 黑边模式设置
@@ -307,6 +319,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
         modifiers: 0, // 无修饰键
         key: 122, // VK_F11
       },
+      compositionGuides: { modifiers: 0, key: 0 },
       recording: {
         modifiers: 0, // 无修饰键
         key: 119, // VK_F8
@@ -359,6 +372,16 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
       enableHdr: false,
       saveJxr: false,
       captureClientArea: true,
+    },
+    compositionGuides: {
+      enabled: false,
+      thirds: true,
+      center: false,
+      diagonals: false,
+      goldenRatio: false,
+      goldenSpiral: false,
+      spiralDirection: 'topRight',
+      frameRatio: 'none',
     },
     letterbox: {
       enabled: false,
@@ -415,6 +438,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
         'output.open_folder',
         'external_album.open_folder',
         'letterbox.toggle',
+        'composition_guides.toggle',
       ],
       aspectRatios: ['21:9', '16:9', '3:2', '1:1', '3:4', '2:3', '9:16'],
       resolutions: ['Default', '1080p', '2K', '4K', '6K', '8K', '12K'],

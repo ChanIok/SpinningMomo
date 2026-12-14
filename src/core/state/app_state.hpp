@@ -86,6 +86,10 @@ namespace ui::photography_panel {
 struct PhotographyPanelState;
 }
 
+namespace features::composition_guides {
+struct CompositionGuidesState;
+}
+
 namespace features::letterbox {
 struct LetterboxState;
 }
@@ -158,6 +162,7 @@ struct AppState {
   std::unique_ptr<ui::photography_panel::PhotographyPanelState> photography_panel;
 
   // 功能模块状态
+  std::unique_ptr<features::composition_guides::CompositionGuidesState> composition_guides;
   std::unique_ptr<features::letterbox::LetterboxState> letterbox;
   std::unique_ptr<features::gallery::GalleryState> gallery;
   std::unique_ptr<features::overlay::OverlayState> overlay;

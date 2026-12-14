@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/select'
 import { useI18n } from '@/composables/useI18n'
 import { RotateCcw } from '@lucide/vue'
+import CompositionGuidesSettings from './CompositionGuidesSettings.vue'
 import ResetSettingsDialog from './ResetSettingsDialog.vue'
 
 const store = useSettingsStore()
@@ -611,6 +612,8 @@ const handleResetSettings = async () => {
           </ItemActions>
         </Item>
       </div>
+
+      <CompositionGuidesSettings />
 
       <!-- Bottom Reset Section -->
       <div class="mt-12 flex justify-center pb-4">

@@ -243,6 +243,9 @@ auto get_hotkey_from_settings(const core::AppState& state, const HotkeyBinding& 
     Logger().debug("Hotkey config for '{}': modifiers={}, key={}", binding.settings_path,
                    result.first, result.second);
     return result;
+  } else if (binding.settings_path == "app.hotkey.composition_guides") {
+    const auto& guides = settings.app.hotkey.composition_guides;
+    return std::pair{guides.modifiers, guides.key};
   } else if (binding.settings_path == "app.hotkey.recording") {
     auto result =
         std::pair{settings.app.hotkey.recording.modifiers, settings.app.hotkey.recording.key};
@@ -287,7 +290,7 @@ auto register_all_hotkeys(core::AppState& state, HWND hwnd) -> void {
     auto [modifiers, key] = get_hotkey_from_settings(state, binding);
 
     if (key == 0) {
-      Logger().warn("Hotkey key is 0 for command '{}', skipping registration", id);
+      Logger().debug("No hotkey assigned to command '{}'", id);
       continue;
     }
 

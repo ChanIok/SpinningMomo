@@ -6,6 +6,7 @@
 
 #include "core/state/app_state.hpp"
 #include "core/state/runtime_info.hpp"
+#include "features/composition_guides/window.hpp"
 #include "features/overlay/geometry.hpp"
 #include "features/overlay/host/capture.hpp"
 #include "features/overlay/host/renderer.hpp"
@@ -94,6 +95,7 @@ auto stop_overlay_runtime(core::AppState& state, bool restore_target_window,
   overlay_state.host.capture_srv_source = nullptr;
 
   reset_session(session);
+  composition_guides::window::sync(state);
 }
 
 }  // namespace
@@ -240,6 +242,7 @@ auto start_overlay(core::AppState& state, HWND target_window,
   }
 
   session.running.store(true, std::memory_order_release);
+  composition_guides::window::sync(state);
 
   if (auto result = host::capture::initialize_capture(state, target_window, width, height);
       !result) {
