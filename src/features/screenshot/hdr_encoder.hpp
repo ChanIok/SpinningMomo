@@ -11,6 +11,11 @@
 
 namespace features::screenshot::hdr_encoder {
 
+// Ultra HDR 的偏移量以参考白为单位，GPU 计算增益和文件元数据必须使用同一组值。
+inline constexpr float kUltraHdrReferenceWhiteNits = 203.0f;
+inline constexpr float kGainMapOffset = 1.0f / 64.0f;
+inline constexpr float kMaxHdrNits = 10000.0f;
+
 struct UltraHdrEncodeOptions {
   // 底图（SDR 兼容预览）JPEG 量化质量，0–100。
   int base_quality = 100;
@@ -77,8 +82,8 @@ struct GainMapMetadata {
   float min_content_boost = 1.0f;
   float max_content_boost = 1.0f;
   float gamma = 1.0f;
-  float offset_sdr = 1e-7f;
-  float offset_hdr = 1e-7f;
+  float offset_sdr = kGainMapOffset;
+  float offset_hdr = kGainMapOffset;
   float hdr_capacity_min = 1.0f;
   float hdr_capacity_max = 1.0f;
   bool use_base_cg = true;

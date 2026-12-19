@@ -656,23 +656,14 @@ auto assemble_ultrahdr_jpeg(std::span<const std::uint8_t> base_jpeg,
 
 auto build_gainmap_metadata(const UltraHdrPreparedImages& images,
                             const UltraHdrEncodeOptions& options) -> GainMapMetadata {
-  // 这里把 GPU 统计出的 gain 范围翻回文件元数据语义。
-  // 当前策略固定为：
-  // - gamma = 1
-  // - offset = 1e-7
-  // - hdr_capacity_min = 1
-  // - hdr_capacity_max = target_display_peak / 203
-  const float peak_nits = std::clamp(options.target_display_peak_nits, 203.0f, 10000.0f);
+  // 显示器峰值只决定解码时的增益应用范围，不参与 SDR 曝光。
+  const float peak_nits =
+      std::clamp(options.target_display_peak_nits, kUltraHdrReferenceWhiteNits, kMaxHdrNits);
 
   GainMapMetadata metadata;
   metadata.min_content_boost = std::exp2(images.min_gain_log2);
   metadata.max_content_boost = std::exp2(images.max_gain_log2);
-  metadata.gamma = 1.0f;
-  metadata.offset_sdr = 1e-7f;
-  metadata.offset_hdr = 1e-7f;
-  metadata.hdr_capacity_min = 1.0f;
-  metadata.hdr_capacity_max = peak_nits / 203.0f;
-  metadata.use_base_cg = true;
+  metadata.hdr_capacity_max = peak_nits / kUltraHdrReferenceWhiteNits;
   return metadata;
 }
 

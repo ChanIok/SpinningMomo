@@ -21,15 +21,14 @@ constexpr std::uint32_t kGainMapBytesPerPixel = 4;
 constexpr std::uint32_t kGainLog2ElementBytes = 16;
 constexpr std::uint32_t kTileMinMaxElementBytes = 8;
 
-// WGC 不提供游戏的纸白元数据，采用 HDR 参考白，不以拍摄显示器的峰值决定底图曝光。
-constexpr float kReferenceWhiteNits = 203.0f;
-constexpr float kMaxHdrNits = 10000.0f;
-constexpr float kHighlightThresholdNits = kReferenceWhiteNits * 1.02f;
-constexpr std::uint32_t kHistogramBinCount = 512;
-constexpr std::uint32_t kMinHighlightSamples = 8;
-constexpr double kContentPeakPercentile = 0.999;
-constexpr float kPeakMargin = 1.05f;
-const float kBinsPerStop = kHistogramBinCount / std::log2(kMaxHdrNits / kHighlightThresholdNits);
+constexpr float kScRgbReferenceWhiteNits = 80.0f;
+constexpr float kMaxPqLinear = kMaxHdrNits / kScRgbReferenceWhiteNits;
+constexpr std::uint32_t kHistogramBinCount = 4096;
+constexpr double kContentPeakPercentile = 0.9994;
+
+// 沿用旧版的 PQ 曲线曝光。120 nit 是映射目标（scRGB 1.5），不是 SDR 文件的白色上限。
+constexpr float kToneMapTargetPeakNits = 120.0f;
+constexpr float kShoulderStartLinear = 0.8f;
 
 constexpr float kGainMapGamma = 1.0f;
 constexpr float kGainMapMinClamp = -14.3f;
@@ -39,26 +38,29 @@ constexpr float kGainMapMinRange = 0.1f;
 struct HistogramConstants {
   std::uint32_t width;
   std::uint32_t height;
-  float threshold_nits = kHighlightThresholdNits;
-  float bins_per_stop = kBinsPerStop;
+  float max_pq_linear = kMaxPqLinear;
+  std::uint32_t bin_count = kHistogramBinCount;
 };
 
 struct ToneMapConstants {
-  float reference_white_nits = kReferenceWhiteNits;
-  float input_maximum;
-  float output_white;
-  float _padding = 0.0f;
-  float xa;
-  float xb;
-  float ya;
-  float yb;
+  float content_peak_pq;
+  float target_peak_pq;
+  float shoulder_start_pq;
+  float max_pq_linear = kMaxPqLinear;
+  float target_peak_linear = kToneMapTargetPeakNits / kScRgbReferenceWhiteNits;
+  float shoulder_start_linear = kShoulderStartLinear;
+  float _padding[2] = {};
 };
 
 struct GainComputeConstants {
   std::uint32_t width;
   std::uint32_t height;
   std::uint32_t groups_x;
-  float reference_white_nits = kReferenceWhiteNits;
+  float reference_white_nits = kUltraHdrReferenceWhiteNits;
+  float sc_rgb_white_nits = kScRgbReferenceWhiteNits;
+  float max_hdr_nits = kMaxHdrNits;
+  float offset_nits = kGainMapOffset * kUltraHdrReferenceWhiteNits;
+  float _padding = 0.0f;
 };
 
 struct ReduceConstants {
@@ -98,23 +100,15 @@ struct FloatMinMax {
   float max_value = 0.0f;
 };
 
-// 三个 pass 使用同一张 FP16 纹理。Windows 线性 scRGB 的 1.0 对应 80 nit。
+// 三个 pass 直接读取同一张 FP16 纹理，在各自的计算域内处理线性 scRGB。
 const std::string kHdrSource = R"(
 Texture2D<float4> gSource : register(t0);
 
-float3 load_nits(uint2 pixel) {
+float3 load_scrgb(uint2 pixel) {
     float3 rgb = gSource.Load(int3(pixel, 0)).rgb;
-    return 80.0f * float3(isfinite(rgb.r) ? max(rgb.r, 0.0f) : 0.0f,
-                          isfinite(rgb.g) ? max(rgb.g, 0.0f) : 0.0f,
-                          isfinite(rgb.b) ? max(rgb.b, 0.0f) : 0.0f);
-}
-
-// 只用 Rec.2020 MaxRGB 决定统一增益，底图仍为 sRGB / BT.709。
-float rec2020_max(float3 rgb) {
-    float r = dot(rgb, float3(0.6274039f, 0.3292830f, 0.0433131f));
-    float g = dot(rgb, float3(0.0690973f, 0.9195404f, 0.0113623f));
-    float b = dot(rgb, float3(0.0163914f, 0.0880133f, 0.8955953f));
-    return max(r, max(g, b));
+    return float3(isfinite(rgb.r) ? max(rgb.r, 0.0f) : 0.0f,
+                  isfinite(rgb.g) ? max(rgb.g, 0.0f) : 0.0f,
+                  isfinite(rgb.b) ? max(rgb.b, 0.0f) : 0.0f);
 }
 )";
 
@@ -124,21 +118,17 @@ RWStructuredBuffer<uint> gHistogram : register(u0);
 cbuffer HistogramConstants : register(b0) {
     uint gWidth;
     uint gHeight;
-    float gThresholdNits;
-    float gBinsPerStop;
+    float gMaxPqLinear;
+    uint gBinCount;
 };
 
 [numthreads(16, 16, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= gWidth || id.y >= gHeight) return;
 
-    float peak = rec2020_max(load_nits(id.xy));
-    if (peak <= gThresholdNits) return;
-
-    uint count, stride;
-    gHistogram.GetDimensions(count, stride);
-    uint bin = (uint)(log2(peak / gThresholdNits) * gBinsPerStop);
-    InterlockedAdd(gHistogram[min(bin, count - 1u)], 1u);
+    float y = dot(load_scrgb(id.xy), float3(0.2126390040f, 0.7151686549f, 0.0721923187f));
+    uint bin = (uint)(saturate(y / gMaxPqLinear) * gBinCount);
+    InterlockedAdd(gHistogram[min(bin, gBinCount - 1u)], 1u);
 }
 )";
 
@@ -146,25 +136,95 @@ const std::string kToneMapComputeShader = kHdrSource + R"(
 RWStructuredBuffer<uint> gBasePixels : register(u0);
 
 cbuffer ToneMapConstants : register(b0) {
-    float gReferenceWhiteNits;
-    float gInputMaximum;
-    float gOutputWhite;
-    float gPadding;
-    float gXa;
-    float gXb;
-    float gYa;
-    float gYb;
+    float gContentPeakPq;
+    float gTargetPeakPq;
+    float gShoulderStartPq;
+    float gMaxPqLinear;
+    float gTargetPeakLinear;
+    float gShoulderStartLinear;
+    float2 gPadding;
 };
 
-float tone_map_gain(float x) {
-    if (x <= 1.0f) return gOutputWhite;
-    if (x >= gInputMaximum) return 1.0f / x;
+static const float kPqC1 = 107.0f / 128.0f;
+static const float kPqC2 = 2413.0f / 128.0f;
+static const float kPqC3 = 2392.0f / 128.0f;
+static const float kPqM = 2523.0f / 32.0f;
+static const float kPqN = 1305.0f / 8192.0f;
 
-    // 解 x(t) = 1 + xb*t + xa*t²。用有理化的正根避免接近纸白时相减损失精度。
-    float dx = x - 1.0f;
-    float discriminant = max(0.0f, gXb * gXb + 4.0f * gXa * dx);
-    float t = saturate(2.0f * dx / (gXb + sqrt(discriminant)));
-    return (gOutputWhite + t * (gYb + t * gYa)) / x;
+float linear_to_pq(float value) {
+    if (value <= 0.0f) return 0.0f;
+    float v = pow(saturate(value / gMaxPqLinear), kPqN);
+    return pow((kPqC1 + kPqC2 * v) / (1.0f + kPqC3 * v), kPqM);
+}
+
+float pq_to_linear(float value) {
+    float v = pow(abs(value), 1.0f / kPqM);
+    float denominator = kPqC2 - kPqC3 * v;
+    if (denominator <= 0.0f) return 0.0f;
+    float normalized = max(v - kPqC1, 0.0f) / denominator;
+    return sign(value) * pow(normalized, 1.0f / kPqN) * gMaxPqLinear;
+}
+
+// 沿用旧版的 Rec.709 → XYZ → LMS → ICtCp 变换，在感知空间一起处理亮度和色度。
+float3 rec709_to_ictcp(float3 rgb) {
+    float3 xyz = mul(float3x3(
+        0.4123907983f, 0.3575843275f, 0.1804807931f,
+        0.2126390040f, 0.7151686549f, 0.0721923187f,
+        0.0193308182f, 0.1191947833f, 0.9505321383f), rgb);
+    float3 lms = mul(float3x3(
+         0.3592f, 0.6976f, -0.0358f,
+        -0.1922f, 1.1004f,  0.0755f,
+         0.0070f, 0.0749f,  0.8434f), xyz);
+    float3 pq = float3(linear_to_pq(lms.x), linear_to_pq(lms.y), linear_to_pq(lms.z));
+    return mul(float3x3(
+        0.5000f,  0.5000f,  0.0000f,
+        1.6137f, -3.3234f,  1.7097f,
+        4.3780f, -4.2455f, -0.1325f), pq);
+}
+
+float3 ictcp_to_rec709(float3 ictcp) {
+    float3 pq = mul(float3x3(
+        1.0f,  0.0086051457f,  0.1110356045f,
+        1.0f, -0.0086051457f, -0.1110356045f,
+        1.0f,  0.5600488596f, -0.3206374702f), ictcp);
+    float3 lms = float3(pq_to_linear(pq.x), pq_to_linear(pq.y), pq_to_linear(pq.z));
+    float3 xyz = mul(float3x3(
+         2.0701800567f, -1.3264568761f,  0.2066160068f,
+         0.3649882500f,  0.6804673629f, -0.0454217531f,
+        -0.0495955422f, -0.0494211612f,  1.1879959417f), lms);
+    return mul(float3x3(
+         3.2409698963f, -1.5373831987f, -0.4986107647f,
+        -0.9692436457f,  1.8759675026f,  0.0415550582f,
+         0.0556300804f, -0.2039769590f,  1.0569715500f), xyz);
+}
+
+float apply_highlight_shoulder(float mapped_pq) {
+    if (mapped_pq <= gShoulderStartPq) return mapped_pq;
+
+    // 在线性亮度上连接 (0.8, 0.8)、(1, 1)、(1.5, 1) 三个二次贝塞尔控制点。
+    // 起点与原曲线相切，终点水平到达白色；只压缩 I，不对 RGB 分通道弯曲。
+    float dx = pq_to_linear(mapped_pq) - gShoulderStartLinear;
+    float span = 1.0f - gShoulderStartLinear;
+    float curvature = gTargetPeakLinear - 2.0f + gShoulderStartLinear;
+    float t = saturate(dx / (span + sqrt(span * span + curvature * dx)));
+    return linear_to_pq(1.0f - span * (1.0f - t) * (1.0f - t));
+}
+
+float3 tone_map(float3 rgb) {
+    if (gContentPeakPq <= gTargetPeakPq) return rgb;
+
+    float3 ictcp = rec709_to_ictcp(rgb);
+    float intensity = ictcp.x;
+    if (intensity <= 0.0f) return 0.0f;
+
+    float a = gTargetPeakPq / (gContentPeakPq * gContentPeakPq);
+    float mapped = intensity * (1.0f + a * intensity) / (1.0f + intensity / gTargetPeakPq);
+    mapped = apply_highlight_shoulder(mapped);
+
+    // 色度按亮度压缩比的平方根衰减，让彩色高光保留更多原色。
+    ictcp.x = mapped;
+    ictcp.yz *= sqrt(mapped / intensity);
+    return ictcp_to_rec709(ictcp);
 }
 
 uint srgb_byte(float value) {
@@ -180,8 +240,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     gSource.GetDimensions(width, height);
     if (id.x >= width || id.y >= height) return;
 
-    float3 rgb = load_nits(id.xy) / gReferenceWhiteNits;
-    rgb *= tone_map_gain(rec2020_max(rgb));
+    float3 rgb = tone_map(load_scrgb(id.xy));
     gBasePixels[id.y * width + id.x] = 0xff000000u | (srgb_byte(rgb.r) << 16)
                                       | (srgb_byte(rgb.g) << 8) | srgb_byte(rgb.b);
 }
@@ -197,6 +256,10 @@ cbuffer GainComputeConstants : register(b0) {
     uint gHeight;
     uint gGroupsX;
     float gReferenceWhiteNits;
+    float gScRgbWhiteNits;
+    float gMaxHdrNits;
+    float gOffsetNits;
+    float gPadding;
 };
 
 groupshared float gMinR[256];
@@ -215,7 +278,7 @@ float srgb_inverse_oetf(float value) {
 }
 
 float compute_gain_log2(float sdr_nits, float hdr_nits) {
-    float gain = log2((hdr_nits + 1e-7f) / (sdr_nits + 1e-7f));
+    float gain = log2((hdr_nits + gOffsetNits) / (sdr_nits + gOffsetNits));
     if (sdr_nits < 2.0f / 255.0f) {
         gain = min(gain, 2.3f);
     }
@@ -242,7 +305,7 @@ void main(uint3 dispatchThreadId : SV_DispatchThreadID,
         float sdrR = srgb_inverse_oetf((float)((basePacked >> 16) & 0xFFu) / 255.0f);
 
         // 增益相对于实际量化的 SDR 底图计算，HDR 直接读取原片，不再中途量化到 half。
-        float3 hdrNits = min(load_nits(dispatchThreadId.xy), 10000.0f);
+        float3 hdrNits = min(load_scrgb(dispatchThreadId.xy) * gScRgbWhiteNits, gMaxHdrNits);
         gain.r = compute_gain_log2(sdrR * gReferenceWhiteNits, hdrNits.r);
         gain.g = compute_gain_log2(sdrG * gReferenceWhiteNits, hdrNits.g);
         gain.b = compute_gain_log2(sdrB * gReferenceWhiteNits, hdrNits.b);
@@ -372,44 +435,38 @@ auto elapsed_ms(std::chrono::steady_clock::time_point start) -> long long {
       .count();
 }
 
-auto compute_content_peak_nits(const std::vector<std::uint32_t>& histogram) -> float {
-  // 只在高光内部取分位，避免夜景中的光源被大量暗像素淹没。
-  const auto samples = std::accumulate(histogram.begin(), histogram.end(), std::uint64_t{0});
-  if (samples < kMinHighlightSamples) {
-    return kReferenceWhiteNits;
-  }
-
-  const auto rank =
-      static_cast<std::uint64_t>(std::ceil(static_cast<double>(samples) * kContentPeakPercentile));
+auto compute_content_peak_nits(const std::vector<std::uint32_t>& histogram,
+                               std::uint64_t pixel_count) -> float {
+  // 按整幅画面的面积取亮度 P99.94，避免极少量光源主导夜景曝光。
+  const auto rank = static_cast<std::uint64_t>(
+      std::ceil(static_cast<double>(pixel_count) * (1.0 - kContentPeakPercentile)));
   std::uint64_t cumulative = 0;
-  for (std::size_t i = 0; i < histogram.size(); ++i) {
-    cumulative += histogram[i];
+  for (std::size_t i = histogram.size(); i > 0; --i) {
+    cumulative += histogram[i - 1];
     if (cumulative >= rank) {
-      const float upper =
-          kHighlightThresholdNits * std::exp2(static_cast<float>(i + 1) / kBinsPerStop);
-      return std::min(upper * kPeakMargin, kMaxHdrNits);
+      const float peak = (static_cast<float>(i) - 0.5f) * (kMaxHdrNits / kHistogramBinCount);
+      return std::max(peak, kToneMapTargetPeakNits);
     }
   }
-  return kMaxHdrNits;
+  return kToneMapTargetPeakNits;
 }
 
-// SMPTE ST 2094-50 附录 C：RWTMO 的 SDR 目标（输出 headroom 为 0）。
-// 参考白以下保持线性比例，以上用相切的二次贝塞尔曲线连接到内容峰值。
+// 帧级阈值只转换一次，与着色器的 ST 2084 变换使用相同的 10000 nit 标尺。
+auto nits_to_pq(float nits) -> float {
+  constexpr float kC1 = 107.0f / 128.0f;
+  constexpr float kC2 = 2413.0f / 128.0f;
+  constexpr float kC3 = 2392.0f / 128.0f;
+  constexpr float kM = 2523.0f / 32.0f;
+  constexpr float kN = 1305.0f / 8192.0f;
+  const float v = std::pow(nits / kMaxHdrNits, kN);
+  return std::pow((kC1 + kC2 * v) / (1.0f + kC3 * v), kM);
+}
+
 auto make_tone_map_constants(float peak_nits) -> ToneMapConstants {
-  constexpr float kKappa = 0.65f;
-  const float input_max = peak_nits / kReferenceWhiteNits;
-  const float reference_headroom = std::log2(1000.0f / kReferenceWhiteNits);
-  const float compression = std::min(std::log2(input_max) / reference_headroom, 1.0f);
-  const float white = 1.0f - 0.5f * compression;
-  const float mid_x = (1.0f - kKappa) + kKappa / white;
-  const float mid_y = (1.0f - kKappa) * white + kKappa;
   return {
-      .input_maximum = input_max,
-      .output_white = white,
-      .xa = 1.0f - 2.0f * mid_x + input_max,
-      .xb = 2.0f * (mid_x - 1.0f),
-      .ya = white - 2.0f * mid_y + 1.0f,
-      .yb = 2.0f * (mid_y - white),
+      .content_peak_pq = nits_to_pq(peak_nits),
+      .target_peak_pq = nits_to_pq(kToneMapTargetPeakNits),
+      .shoulder_start_pq = nits_to_pq(kShoulderStartLinear * kScRgbReferenceWhiteNits),
   };
 }
 
@@ -448,7 +505,7 @@ auto create_shader_resources(ID3D11Device* device)
   };
   const Pass passes[] = {
       {kHistogramComputeShader, "HDR histogram", shaders.histogram},
-      {kToneMapComputeShader, "HDR RWTMO", shaders.tone_map},
+      {kToneMapComputeShader, "HDR ICtCp tone map", shaders.tone_map},
       {kGainComputeShader, "HDR gain compute", shaders.gain_compute},
       {kReduceFloat2MinMaxComputeShader, "HDR gain tile reduce", shaders.gain_reduce},
       {kGainQuantizeShader, "HDR gain quantize", shaders.gain_quantize},
@@ -986,7 +1043,9 @@ auto finish_ultrahdr_preprocess(UltraHdrPreprocessSession& session,
       return std::unexpected(histogram_result.error());
     }
 
-    const float content_peak_nits = gpu_preprocess::compute_content_peak_nits(*histogram_result);
+    const auto pixel_count = static_cast<std::uint64_t>(session.width) * session.height;
+    const float content_peak_nits =
+        gpu_preprocess::compute_content_peak_nits(*histogram_result, pixel_count);
     const auto histogram_ms = gpu_preprocess::elapsed_ms(histogram_start);
 
     const auto tone_map_start = std::chrono::steady_clock::now();
