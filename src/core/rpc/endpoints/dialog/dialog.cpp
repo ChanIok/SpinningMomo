@@ -33,7 +33,7 @@ auto handle_select_file([[maybe_unused]] core::AppState& app_state,
                         const utils::dialog::FileSelectorParams& params)
     -> asio::awaitable<core::rpc::RpcResult<utils::dialog::FileSelectorResult>> {
   HWND hwnd = get_parent_window(app_state, params.parent_window_mode);
-  auto result = core::dialog_service::open_file(app_state, params, hwnd);
+  auto result = co_await core::dialog_service::open_file(app_state, params, hwnd);
   if (!result) {
     co_return std::unexpected(core::rpc::RpcError{
         .code = static_cast<int>(core::rpc::ErrorCode::ServerError),
@@ -47,7 +47,7 @@ auto handle_select_folder([[maybe_unused]] core::AppState& app_state,
                           const utils::dialog::FolderSelectorParams& params)
     -> asio::awaitable<core::rpc::RpcResult<utils::dialog::FolderSelectorResult>> {
   HWND hwnd = get_parent_window(app_state, params.parent_window_mode);
-  auto result = core::dialog_service::open_folder(app_state, params, hwnd);
+  auto result = co_await core::dialog_service::open_folder(app_state, params, hwnd);
   if (!result) {
     co_return std::unexpected(core::rpc::RpcError{
         .code = static_cast<int>(core::rpc::ErrorCode::ServerError),

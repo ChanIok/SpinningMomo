@@ -8,6 +8,7 @@
 #include "core/rpc/notification_hub.hpp"
 #include "core/state/app_state.hpp"
 #include "core/tasks/tasks.hpp"
+#include "core/worker_pool/worker_pool.hpp"
 #include "extensions/infinity_nikki/media_hardlinks.hpp"
 #include "extensions/infinity_nikki/photo_extract/photo_extract.hpp"
 #include "extensions/infinity_nikki/photo_extract/scan.hpp"
@@ -35,19 +36,7 @@ constexpr auto kProgressEmitInterval = std::chrono::milliseconds(250);
 // 任务失败摘要里附带的明细条数上限。
 constexpr std::size_t kMaxTaskErrorDetails = 3;
 
-// --- 内部辅助（错误文案、进度映射）---
-
-// 图库 scan_directory 的进度结构 -> 任务系统统一字段。
-auto make_task_progress(const features::gallery::ScanProgress& progress)
-    -> core::tasks::TaskProgress {
-  return core::tasks::TaskProgress{
-      .stage = progress.stage,
-      .current = progress.current,
-      .total = progress.total,
-      .percent = progress.percent,
-      .message = progress.message,
-  };
-}
+// --- 内部辅助（错误文案）---
 
 // 任务失败时 errorMessage 尾部追加若干条明细，避免单条消息过长。
 auto append_task_error_details(std::string& message, const std::vector<std::string>& errors)
@@ -84,64 +73,6 @@ auto make_media_hardlinks_task_error_message(
 
 // ---------------------------------------------------------------------------
 // launch_*：已由 start_* 创建好 task_id，此处只负责丢进 io_context 并驱动到完成/失败。
-
-auto launch_initial_scan_task(
-    core::AppState& app_state, const features::gallery::ScanOptions& options,
-    const std::string& task_id,
-    std::function<void(const features::gallery::ScanResult&)> post_scan_callback) -> void {
-  if (!app_state.async) {
-    core::tasks::complete_task_failed(app_state, task_id, "Async state is not initialized");
-    return;
-  }
-
-  auto* io_context = core::async::get_io_context(app_state);
-  if (!io_context) {
-    core::tasks::complete_task_failed(app_state, task_id, "Async runtime is not available");
-    return;
-  }
-
-  asio::co_spawn(
-      *io_context,
-      [&app_state, options, task_id,
-       post_scan_callback = std::move(post_scan_callback)]() -> asio::awaitable<void> {
-        co_await asio::post(asio::use_awaitable);
-
-        core::tasks::mark_task_running(app_state, task_id);
-
-        auto progress_callback = [&app_state,
-                                  &task_id](const features::gallery::ScanProgress& progress) {
-          core::tasks::update_task_progress(app_state, task_id, make_task_progress(progress));
-        };
-
-        auto scan_result = features::gallery::scan_directory(app_state, options, progress_callback);
-        if (!scan_result) {
-          auto error_message = "Infinity Nikki initial scan failed: " + scan_result.error();
-          Logger().error("{}", error_message);
-          core::tasks::complete_task_failed(app_state, task_id, error_message);
-          co_return;
-        }
-
-        const auto& result = scan_result.value();
-        core::tasks::update_task_progress(
-            app_state, task_id,
-            core::tasks::TaskProgress{
-                .stage = "completed",
-                .current = result.total_files,
-                .total = result.total_files,
-                .percent = 100.0,
-                .message =
-                    std::format("Scanned {}, new {}, updated {}, missing {}", result.total_files,
-                                result.new_items, result.updated_items, result.missing_items),
-            });
-        core::tasks::complete_task_success(app_state, task_id);
-        core::rpc::notification_hub::send_notification(app_state, "gallery.changed");
-
-        if (post_scan_callback) {
-          post_scan_callback(result);
-        }
-      },
-      core::async::log_completion("Infinity Nikki gallery scan task"));
-}
 
 // 走 photo_extract::extract_photo_params；有进度回调写任务；成功发
 // gallery.changed；部分失败整任务算失败。
@@ -311,41 +242,44 @@ auto launch_initialize_media_hardlinks_task(core::AppState& app_state, const std
         co_await asio::post(asio::use_awaitable);
         core::tasks::mark_task_running(app_state, task_id);
 
-        auto last_emit_at = std::chrono::steady_clock::time_point{};
-        auto last_percent = -1;
-        auto progress_callback =
-            [&app_state, &task_id, &last_emit_at, &last_percent](
-                const extensions::infinity_nikki::InfinityNikkiInitializeMediaHardlinksProgress&
-                    progress) {
-              auto percent = static_cast<int>(std::floor(progress.percent.value_or(0.0)));
-              auto now = std::chrono::steady_clock::now();
-              bool should_emit = false;
-              if (progress.stage == "completed") {
-                should_emit = true;
-              } else if (last_emit_at == std::chrono::steady_clock::time_point{}) {
-                should_emit = true;
-              } else if (percent > last_percent && now - last_emit_at >= kProgressEmitInterval) {
-                should_emit = true;
-              }
+        auto initialize_result = co_await core::worker_pool::run(app_state, [&app_state,
+                                                                             task_id]() {
+          auto last_emit_at = std::chrono::steady_clock::time_point{};
+          auto last_percent = -1;
+          auto progress_callback =
+              [&app_state, &task_id, &last_emit_at, &last_percent](
+                  const extensions::infinity_nikki::InfinityNikkiInitializeMediaHardlinksProgress&
+                      progress) {
+                auto percent = static_cast<int>(std::floor(progress.percent.value_or(0.0)));
+                auto now = std::chrono::steady_clock::now();
+                bool should_emit = false;
+                if (progress.stage == "completed") {
+                  should_emit = true;
+                } else if (last_emit_at == std::chrono::steady_clock::time_point{}) {
+                  should_emit = true;
+                } else if (percent > last_percent && now - last_emit_at >= kProgressEmitInterval) {
+                  should_emit = true;
+                }
 
-              if (!should_emit) {
-                return;
-              }
+                if (!should_emit) {
+                  return;
+                }
 
-              last_emit_at = now;
-              last_percent = std::max(last_percent, percent);
-              core::tasks::TaskProgress task_progress{
-                  .stage = progress.stage,
-                  .current = progress.current,
-                  .total = progress.total,
-                  .percent = progress.percent,
-                  .message = progress.message,
+                last_emit_at = now;
+                last_percent = std::max(last_percent, percent);
+                core::tasks::TaskProgress task_progress{
+                    .stage = progress.stage,
+                    .current = progress.current,
+                    .total = progress.total,
+                    .percent = progress.percent,
+                    .message = progress.message,
+                };
+                core::tasks::update_task_progress(app_state, task_id, task_progress);
               };
-              core::tasks::update_task_progress(app_state, task_id, task_progress);
-            };
 
-        auto initialize_result =
-            extensions::infinity_nikki::media_hardlinks::initialize(app_state, progress_callback);
+          return extensions::infinity_nikki::media_hardlinks::initialize(app_state,
+                                                                         progress_callback);
+        });
         if (!initialize_result) {
           auto error_message =
               "Infinity Nikki media hardlinks initialize failed: " + initialize_result.error();
@@ -398,17 +332,17 @@ auto start_initial_scan_task(
     core::AppState& app_state, const features::gallery::ScanOptions& options,
     std::function<void(const features::gallery::ScanResult&)> post_scan_callback)
     -> std::expected<std::string, std::string> {
-  if (core::tasks::has_active_task_of_type(app_state, kInitialScanTaskType)) {
-    return std::unexpected("Another Infinity Nikki initial scan task is already running");
+  auto task_id = features::gallery::start_scan_task(
+      app_state, features::gallery::ScanTaskRequest{
+                     .options = options,
+                     .task_type = kInitialScanTaskType,
+                     .error_prefix = "Infinity Nikki initial scan failed",
+                     .post_scan_callback = std::move(post_scan_callback),
+                 });
+  if (!task_id) {
+    return std::unexpected(task_id.error().message);
   }
-
-  auto task_id = core::tasks::create_task(app_state, kInitialScanTaskType, options.directory);
-  if (task_id.empty()) {
-    return std::unexpected("Failed to create Infinity Nikki initial scan task");
-  }
-
-  launch_initial_scan_task(app_state, options, task_id, std::move(post_scan_callback));
-  return task_id;
+  return std::move(task_id.value());
 }
 
 // 与 schedule_silent_extract_photo_params 互斥体现在：静默路径会查 has_active_task_of_type，

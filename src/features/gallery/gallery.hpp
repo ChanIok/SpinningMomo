@@ -2,10 +2,24 @@
 
 #include "vendor/std.hpp"
 
+#include "vendor/asio.hpp"
+
 #include "core/state/app_state.hpp"
 #include "features/gallery/types.hpp"
 
 namespace features::gallery {
+
+struct ScanTaskRequest {
+  ScanOptions options;
+  std::string task_type = "gallery.scanDirectory";
+  std::string error_prefix = "Asset scan failed";
+  std::function<void(const ScanResult&)> post_scan_callback;
+};
+
+struct ScanTaskStartError {
+  bool already_running = false;
+  std::string message;
+};
 
 // 在 HTTP 开始监听和 WebView 首次导航前注册固定资源。
 auto initialize(core::AppState& app_state) -> std::expected<void, std::string>;
@@ -18,9 +32,10 @@ auto cleanup(core::AppState& app_state,
              std::function<void(core::AppState&)> before_watchers_shutdown = nullptr) -> void;
 
 // 扫描与索引
-auto scan_directory(core::AppState& app_state, const ScanOptions& options,
-                    std::function<void(const ScanProgress&)> progress_callback = nullptr)
-    -> std::expected<ScanResult, std::string>;
+auto scan_directory_async(core::AppState& app_state, ScanOptions options)
+    -> asio::awaitable<std::expected<ScanResult, std::string>>;
+auto start_scan_task(core::AppState& app_state, ScanTaskRequest request)
+    -> std::expected<std::string, ScanTaskStartError>;
 auto ensure_output_directory_media_source(core::AppState& app_state,
                                           const std::string& output_dir_path) -> void;
 

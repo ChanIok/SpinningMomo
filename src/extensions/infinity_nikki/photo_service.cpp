@@ -361,11 +361,9 @@ auto register_impl(core::AppState& app_state, bool start_immediately) -> void {
     if (requires_initial_scan) {
       auto task_result = extensions::infinity_nikki::task_service::start_initial_scan_task(
           app_state, make_initial_scan_options(new_watch_path),
-          [&app_state,
-           game_play_photos_root = new_watch_path](const features::gallery::ScanResult& result) {
-            // 通用后处理（新 UID 昵称 + 硬链接同步 + 基于 changes 的静默增量提取）
-            on_gallery_scan_complete(app_state, game_play_photos_root, result);
-            // 首次全量补偿：显式全量元数据提取
+          [&app_state](const features::gallery::ScanResult&) {
+            // 通用变化分发已由 Gallery 扫描末尾统一触发 watcher post_scan_callback；
+            // 这里只负责首次全量导入后的显式全量元数据补偿。
             maybe_start_full_extract_after_initial_scan(app_state);
           });
       if (!task_result) {

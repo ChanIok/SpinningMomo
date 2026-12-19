@@ -93,15 +93,8 @@ auto persist_startup_recovery_plan(core::AppState& app_state,
   }
 }
 
-// 启动 Gallery 唯一的同步编排线程。
-auto start_sync_coordinator_if_needed(core::AppState& app_state)
-    -> std::expected<bool, std::string> {
-  if (is_shutdown_requested(app_state)) {
-    return std::unexpected("Gallery is shutting down");
-  }
-
-  std::lock_guard<std::mutex> lock(app_state.gallery->watcher_sync_mutex);
-  // 等锁期间可能已进入 shutdown，锁内重查阻止线程被重新创建。
+// 在已持有 watcher_sync_mutex 时按需启动 Gallery 唯一的同步编排线程。
+auto start_sync_coordinator_locked(core::AppState& app_state) -> std::expected<bool, std::string> {
   if (is_shutdown_requested(app_state)) {
     return std::unexpected("Gallery is shutting down");
   }
@@ -118,6 +111,18 @@ auto start_sync_coordinator_if_needed(core::AppState& app_state)
     return std::unexpected("Failed to start gallery sync coordinator: " + std::string(e.what()));
   }
   return true;
+}
+
+// 启动 Gallery 唯一的同步编排线程。
+auto start_sync_coordinator_if_needed(core::AppState& app_state)
+    -> std::expected<bool, std::string> {
+  if (is_shutdown_requested(app_state)) {
+    return std::unexpected("Gallery is shutting down");
+  }
+
+  std::lock_guard<std::mutex> lock(app_state.gallery->watcher_sync_mutex);
+  // 等锁期间可能已进入 shutdown，锁内重查阻止线程被重新创建。
+  return start_sync_coordinator_locked(app_state);
 }
 
 // 停止 Gallery 全局同步编排线程，并打断无任务时的条件等待。
@@ -337,6 +342,56 @@ auto start_watcher_for_directory(core::AppState& app_state,
   return {};
 }
 
+auto paths_overlap(const std::filesystem::path& lhs, const std::filesystem::path& rhs) -> bool {
+  if (lhs.empty() || rhs.empty()) {
+    return false;
+  }
+  return utils::path::IsPathWithinBase(lhs, rhs) || utils::path::IsPathWithinBase(rhs, lhs);
+}
+
+// 取消排队中与该目录重叠的显式扫描，并等待正在执行的相关显式扫描结束。
+auto cancel_explicit_scans_for_directory(core::AppState& app_state,
+                                         const std::filesystem::path& root_path) -> void {
+  if (!app_state.gallery) {
+    return;
+  }
+
+  std::vector<ExplicitScanJob> cancelled_jobs;
+  {
+    std::unique_lock<std::mutex> lock(app_state.gallery->watcher_sync_mutex);
+    std::deque<ExplicitScanJob> remaining_jobs;
+    while (!app_state.gallery->pending_explicit_scans.empty()) {
+      auto job = std::move(app_state.gallery->pending_explicit_scans.front());
+      app_state.gallery->pending_explicit_scans.pop_front();
+      if (paths_overlap(job.target_directory, root_path)) {
+        cancelled_jobs.push_back(std::move(job));
+      } else {
+        remaining_jobs.push_back(std::move(job));
+      }
+    }
+    app_state.gallery->pending_explicit_scans = std::move(remaining_jobs);
+
+    // 若编排线程正在执行该目录的显式扫描，等待其收尾后再允许调用方删除数据库索引。
+    app_state.gallery->watcher_sync_condition.wait(lock, [&app_state, &root_path] {
+      return !app_state.gallery->active_explicit_scan_directory.has_value() ||
+             !paths_overlap(*app_state.gallery->active_explicit_scan_directory, root_path);
+    });
+  }
+
+  for (auto& job : cancelled_jobs) {
+    if (!job.execute) {
+      continue;
+    }
+    try {
+      job.execute(true);
+    } catch (const std::exception& e) {
+      Logger().error("Gallery explicit scan cancel handler failed on removal: {}", e.what());
+    } catch (...) {
+      Logger().error("Gallery explicit scan cancel handler failed on removal with unknown error");
+    }
+  }
+}
+
 // 从程序缓存中移除对应目录的监听器并停止后台线程
 auto remove_watcher_for_directory(core::AppState& app_state,
                                   const std::filesystem::path& root_directory)
@@ -346,22 +401,31 @@ auto remove_watcher_for_directory(core::AppState& app_state,
     return std::unexpected("Failed to normalize root directory: " + normalized_result.error());
   }
 
-  auto key = normalized_result->string();
+  auto normalized_root = normalized_result.value();
+  auto key = normalized_root.string();
   FolderWatcherState* watcher = nullptr;
   {
     std::lock_guard<std::mutex> lock(app_state.gallery->folder_watchers_mutex);
     auto it = app_state.gallery->folder_watchers.find(key);
     if (it == app_state.gallery->folder_watchers.end() ||
         it->second.removal_in_progress.load(std::memory_order_acquire)) {
-      return false;
+      watcher = nullptr;
+    } else {
+      // 先在注册表中标记停止，阻止同 key 被重新配置或启动；对象保留到线程全部退出。
+      it->second.removal_in_progress.store(true, std::memory_order_release);
+      it->second.stop_requested.store(true, std::memory_order_release);
+      watcher = &it->second;
     }
-    // 先在注册表中标记停止，阻止同 key 被重新配置或启动；对象保留到线程全部退出。
-    it->second.removal_in_progress.store(true, std::memory_order_release);
-    it->second.stop_requested.store(true, std::memory_order_release);
-    watcher = &it->second;
+  }
+
+  if (!watcher) {
+    // 即使 watcher 尚未注册或已在移除，也先清理可能排队中的同目录显式扫描，防止删库后被重建。
+    cancel_explicit_scans_for_directory(app_state, normalized_root);
+    return false;
   }
 
   stop_watcher(*watcher);
+  cancel_explicit_scans_for_directory(app_state, normalized_root);
 
   {
     std::lock_guard<std::mutex> lock(app_state.gallery->folder_watchers_mutex);
@@ -803,6 +867,40 @@ auto shutdown_watchers(core::AppState& app_state) -> void {
   }
 
   Logger().info("Gallery watchers stopped: {}", watchers.size());
+}
+
+auto enqueue_explicit_scan(core::AppState& app_state, const std::filesystem::path& target_directory,
+                           std::move_only_function<void(bool cancelled)> job)
+    -> std::expected<void, std::string> {
+  if (!app_state.gallery) {
+    return std::unexpected("Gallery state is not initialized");
+  }
+  if (!job) {
+    return std::unexpected("Explicit scan job is empty");
+  }
+
+  std::filesystem::path normalized_target;
+  if (!target_directory.empty()) {
+    if (auto normalized = normalize_root_directory(target_directory); normalized) {
+      normalized_target = std::move(normalized.value());
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(app_state.gallery->watcher_sync_mutex);
+    auto started = start_sync_coordinator_locked(app_state);
+    if (!started) {
+      return std::unexpected(started.error());
+    }
+    app_state.gallery->pending_explicit_scans.push_back(ExplicitScanJob{
+        .target_directory = std::move(normalized_target),
+        .execute = std::move(job),
+    });
+    ++app_state.gallery->watcher_sync_generation;
+  }
+
+  app_state.gallery->watcher_sync_condition.notify_all();
+  return {};
 }
 
 }  // namespace features::gallery::watcher

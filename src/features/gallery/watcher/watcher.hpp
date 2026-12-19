@@ -39,6 +39,13 @@ auto remove_watcher_for_directory(core::AppState& app_state,
 // 退出时停掉所有 root 监听线程和 Gallery 全局同步编排线程。
 auto shutdown_watchers(core::AppState& app_state) -> void;
 
+// 将显式扫描投递到 Gallery 全局同步编排线程，与 watcher 同步串行执行。
+// target_directory 用于目录移除时取消排队任务以及避让启动恢复。
+// 回调参数 cancelled 为 true 表示退出或目录移除导致未轮到执行即被取消。
+auto enqueue_explicit_scan(core::AppState& app_state, const std::filesystem::path& target_directory,
+                           std::move_only_function<void(bool cancelled)> job)
+    -> std::expected<void, std::string>;
+
 // 标记应用主动操作的精确源/目标路径进入 watcher 忽略集合，并清除尚未消费的同路径变化。
 // begin 成功后调用方才应修改磁盘；已进入媒体分析的任务不在此处强制取消。
 auto begin_manual_file_system_ignore(core::AppState& app_state,

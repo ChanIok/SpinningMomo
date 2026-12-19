@@ -82,6 +82,13 @@ struct FolderWatcherState {
   std::function<void(const ScanResult&)> post_scan_callback;
 };
 
+struct ExplicitScanJob {
+  // 规范化后的目标目录（用于目录移除取消与启动恢复避让）；无法规范化时可为空。
+  std::filesystem::path target_directory;
+  // 参数 cancelled 为 true 表示退出或目录移除导致尚未执行即被取消。
+  std::move_only_function<void(bool cancelled)> execute;
+};
+
 struct GalleryState {
   struct ManualFileSystemIgnoreEntry {
     int in_flight_count = 0;
@@ -115,12 +122,16 @@ struct GalleryState {
   std::unordered_map<std::string, FolderWatcherState> folder_watchers;
   std::mutex folder_watchers_mutex;
 
-  // Gallery 只使用一条同步编排线程，依次消费所有 root 的待处理事实。
+  // Gallery 只使用一条同步编排线程，依次消费所有 root 的待处理事实与显式扫描请求。
   std::jthread watcher_sync_thread;
-  // 调度代数和条件变量只负责唤醒全局编排线程，不保存具体任务。
+  // 调度代数、显式扫描队列、活跃扫描目录和条件变量共用同一把锁。
   std::mutex watcher_sync_mutex;
   std::condition_variable_any watcher_sync_condition;
   std::uint64_t watcher_sync_generation = 0;
+  std::deque<ExplicitScanJob> pending_explicit_scans;
+  std::optional<std::filesystem::path> active_explicit_scan_directory;
+  // 按 task_type 标识活跃的任务型显式扫描（排队中或执行中），允许不同类型串行排队。
+  std::unordered_set<std::string> active_scan_task_types;
 
   // 本次运行期的 root 可达性快照。UNC 只在启动时探测一次，不做运行中重连刷新。
   std::unordered_map<std::int64_t, RootAvailability> root_availability_by_id;

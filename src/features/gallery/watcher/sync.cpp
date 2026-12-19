@@ -2,6 +2,8 @@
 
 #include "vendor/std.hpp"
 
+#include "vendor/wil.hpp"
+
 #include "core/i18n/state.hpp"
 #include "core/notifications/notifications.hpp"
 #include "core/notifications/types.hpp"
@@ -18,6 +20,7 @@
 #include "features/gallery/types.hpp"
 #include "features/gallery/watcher/watcher.hpp"
 #include "utils/logger/logger.hpp"
+#include "utils/path/path.hpp"
 #include "utils/string/string.hpp"
 #include "utils/time.hpp"
 
@@ -809,13 +812,74 @@ auto process_scheduled_watcher(core::AppState& app_state, const std::string& wat
   }
 }
 
-// Gallery 全局同步编排循环：选择最早到期 root，无任务时事件驱动休眠。
+auto paths_overlap(const std::filesystem::path& lhs, const std::filesystem::path& rhs) -> bool {
+  if (lhs.empty() || rhs.empty()) {
+    return false;
+  }
+  return utils::path::IsPathWithinBase(lhs, rhs) || utils::path::IsPathWithinBase(rhs, lhs);
+}
+
+// 收集当前正在执行启动恢复的根目录，供显式扫描避让以避免并发写同一根目录。
+auto collect_recovering_roots(core::AppState& app_state) -> std::vector<std::filesystem::path> {
+  std::vector<std::filesystem::path> recovering_roots;
+  std::lock_guard<std::mutex> lock(app_state.gallery->folder_watchers_mutex);
+  for (auto& [_, watcher] : app_state.gallery->folder_watchers) {
+    std::lock_guard<std::mutex> pending_lock(watcher.pending_mutex);
+    if (watcher.startup_recovery_in_progress) {
+      recovering_roots.push_back(watcher.root_path);
+    }
+  }
+  return recovering_roots;
+}
+
+// Gallery 全局同步编排循环：优先消费未处于启动恢复中的显式扫描，再处理最早到期 root。
 auto run_sync_coordinator(core::AppState& app_state, std::stop_token stop_token) -> void {
   while (!stop_token.stop_requested()) {
     std::uint64_t observed_generation = 0;
     {
       std::lock_guard<std::mutex> lock(app_state.gallery->watcher_sync_mutex);
       observed_generation = app_state.gallery->watcher_sync_generation;
+    }
+
+    auto recovering_roots = collect_recovering_roots(app_state);
+    std::optional<ExplicitScanJob> explicit_scan;
+    {
+      std::lock_guard<std::mutex> lock(app_state.gallery->watcher_sync_mutex);
+      auto& queue = app_state.gallery->pending_explicit_scans;
+      for (auto it = queue.begin(); it != queue.end(); ++it) {
+        const bool blocked_by_recovery = std::ranges::any_of(
+            recovering_roots,
+            [&](const auto& root) { return paths_overlap(it->target_directory, root); });
+        if (blocked_by_recovery) {
+          continue;
+        }
+        explicit_scan = std::move(*it);
+        queue.erase(it);
+        app_state.gallery->active_explicit_scan_directory = explicit_scan->target_directory;
+        break;
+      }
+    }
+
+    if (explicit_scan.has_value()) {
+      auto clear_active = wil::scope_exit([&app_state]() {
+        {
+          std::lock_guard<std::mutex> lock(app_state.gallery->watcher_sync_mutex);
+          app_state.gallery->active_explicit_scan_directory.reset();
+        }
+        // 唤醒可能正在等待本目录扫描收尾的目录移除流程。
+        app_state.gallery->watcher_sync_condition.notify_all();
+      });
+
+      if (explicit_scan->execute) {
+        try {
+          explicit_scan->execute(false);
+        } catch (const std::exception& e) {
+          Logger().error("Gallery explicit scan failed with unhandled exception: {}", e.what());
+        } catch (...) {
+          Logger().error("Gallery explicit scan failed with unknown exception");
+        }
+      }
+      continue;
     }
 
     auto next = find_next_scheduled_watcher(app_state);
@@ -826,15 +890,34 @@ auto run_sync_coordinator(core::AppState& app_state, std::stop_token stop_token)
     }
 
     std::unique_lock<std::mutex> lock(app_state.gallery->watcher_sync_mutex);
-    auto schedule_changed = [&] {
+    auto wakeup_ready = [&] {
       return app_state.gallery->watcher_sync_generation != observed_generation;
     };
     if (next.has_value()) {
-      // 新事件会提前唤醒，重新比较所有 root 的最早期限。
+      // 新事件、显式扫描入队或启动恢复结束均会递增 generation 并唤醒本循环。
       app_state.gallery->watcher_sync_condition.wait_until(lock, stop_token, next->due_at,
-                                                           schedule_changed);
+                                                           wakeup_ready);
     } else {
-      app_state.gallery->watcher_sync_condition.wait(lock, stop_token, schedule_changed);
+      app_state.gallery->watcher_sync_condition.wait(lock, stop_token, wakeup_ready);
+    }
+  }
+
+  // 退出时通知队列中尚未执行的显式扫描已取消，避免等待方或任务系统悬空。
+  std::deque<ExplicitScanJob> cancelled_scans;
+  {
+    std::lock_guard<std::mutex> lock(app_state.gallery->watcher_sync_mutex);
+    cancelled_scans.swap(app_state.gallery->pending_explicit_scans);
+  }
+  for (auto& scan : cancelled_scans) {
+    if (!scan.execute) {
+      continue;
+    }
+    try {
+      scan.execute(true);
+    } catch (const std::exception& e) {
+      Logger().error("Gallery explicit scan cancel handler failed: {}", e.what());
+    } catch (...) {
+      Logger().error("Gallery explicit scan cancel handler failed with unknown error");
     }
   }
 }

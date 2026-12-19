@@ -10,6 +10,7 @@
 #include "core/rpc/state.hpp"
 #include "core/rpc/types.hpp"
 #include "core/state/app_state.hpp"
+#include "core/worker_pool/worker_pool.hpp"
 #include "features/backup/backup.hpp"
 #include "features/backup/types.hpp"
 #include "ui/floating_window/events.hpp"
@@ -27,7 +28,9 @@ auto make_service_error(std::string error) -> core::rpc::RpcError {
 // 导出当前用户数据到调用方选择的目录。
 auto handle_export(core::AppState& app_state, const features::backup::ExportParams& params)
     -> asio::awaitable<core::rpc::RpcResult<features::backup::ExportResult>> {
-  auto result = features::backup::export_backup(app_state, params);
+  auto result = co_await core::worker_pool::run(app_state, [&app_state, params]() {
+    return features::backup::export_backup(app_state, params);
+  });
   if (!result) {
     co_return std::unexpected(make_service_error(result.error()));
   }

@@ -6,9 +6,10 @@
 #include "vendor/wil.hpp"
 #include "vendor/windows/mfapi.hpp"
 
-#include "core/async/async.hpp"
+#include "core/async/completion.hpp"
 #include "core/rpc/notification_hub.hpp"
 #include "core/state/app_state.hpp"
+#include "core/tasks/tasks.hpp"
 #include "features/gallery/asset/thumbnail.hpp"
 #include "features/gallery/download/download.hpp"
 #include "features/gallery/folder/repository.hpp"
@@ -34,44 +35,54 @@ auto make_bootstrap_scan_options(const std::filesystem::path& directory) -> Scan
   return options;
 }
 
-// 异步扫描当前输出目录，并把它接入 Gallery 的持续监听。
+auto scan_directory(core::AppState& app_state, const ScanOptions& options,
+                    std::function<void(const ScanProgress&)> progress_callback = nullptr)
+    -> std::expected<ScanResult, std::string>;
+
+auto run_scan_directory_noexcept(core::AppState& app_state, const ScanOptions& options,
+                                 std::function<void(const ScanProgress&)> progress_callback =
+                                     nullptr) -> std::expected<ScanResult, std::string> {
+  try {
+    return scan_directory(app_state, options, std::move(progress_callback));
+  } catch (const std::exception& e) {
+    return std::unexpected(std::string("Asset scan failed with exception: ") + e.what());
+  } catch (...) {
+    return std::unexpected("Asset scan failed with unknown exception");
+  }
+}
+
+// 在全局编排线程中扫描当前输出目录，并把它接入 Gallery 的持续监听。
 auto ensure_output_directory_media_source(core::AppState& app_state,
                                           const std::string& output_dir_path) -> void {
-  if (!app_state.async) {
-    Logger().warn("Skip output-directory gallery sync: async state is not ready");
+  auto output_dir_result = utils::path::GetOutputDirectory(output_dir_path);
+  if (!output_dir_result) {
+    Logger().warn("Failed to resolve output directory for gallery sync: {}",
+                  output_dir_result.error());
     return;
   }
 
-  auto* io_context = core::async::get_io_context(app_state);
-  if (!io_context) {
-    Logger().warn("Skip output-directory gallery sync: async runtime is not available");
-    return;
-  }
-
-  auto output_dir_path_snapshot = output_dir_path;
-  asio::co_spawn(
-      *io_context,
-      [&app_state, output_dir_path_snapshot]() -> asio::awaitable<void> {
-        co_await asio::post(asio::use_awaitable);
-
-        auto output_dir_result = utils::path::GetOutputDirectory(output_dir_path_snapshot);
-        if (!output_dir_result) {
-          Logger().warn("Failed to resolve output directory for gallery sync: {}",
-                        output_dir_result.error());
-        } else {
-          auto scan_result =
-              scan_directory(app_state, make_bootstrap_scan_options(output_dir_result.value()));
-          if (!scan_result) {
-            Logger().warn("Failed to scan output directory for gallery sync '{}': {}",
-                          output_dir_result->string(), scan_result.error());
-          } else {
-            Logger().info("Output directory added to gallery sources: {}",
-                          output_dir_result->string());
-            core::rpc::notification_hub::send_notification(app_state, "gallery.changed");
-          }
+  auto output_dir = output_dir_result.value();
+  auto enqueued = watcher::enqueue_explicit_scan(
+      app_state, output_dir, [&app_state, output_dir](bool cancelled) {
+        if (cancelled) {
+          return;
         }
-      },
-      core::async::log_completion("Gallery bootstrap scan"));
+
+        auto scan_result =
+            run_scan_directory_noexcept(app_state, make_bootstrap_scan_options(output_dir));
+        if (!scan_result) {
+          Logger().warn("Failed to scan output directory for gallery sync '{}': {}",
+                        output_dir.string(), scan_result.error());
+          return;
+        }
+
+        Logger().info("Output directory added to gallery sources: {}", output_dir.string());
+        core::rpc::notification_hub::send_notification(app_state, "gallery.changed");
+      });
+
+  if (!enqueued) {
+    Logger().warn("Skip output-directory gallery sync: {}", enqueued.error());
+  }
 }
 
 // ============= 初始化和清理 =============
@@ -282,7 +293,163 @@ auto scan_directory(core::AppState& app_state, const ScanOptions& options,
     Logger().warn("Failed to start watcher for '{}': {}", options.directory, start_result.error());
   }
 
+  // 将显式扫描产生的真实文件/目录变化统一分发到已注册的根目录扩展回调。
+  if (!stop_token.stop_requested()) {
+    auto dispatch_result = watcher::dispatch_manual_scan_result(app_state, result);
+    if (!dispatch_result) {
+      Logger().warn("Failed to dispatch explicit scan changes for '{}': {}", options.directory,
+                    dispatch_result.error());
+    }
+  }
+
   return result;
+}
+
+auto scan_directory_async(core::AppState& app_state, ScanOptions options)
+    -> asio::awaitable<std::expected<ScanResult, std::string>> {
+  co_return co_await core::async::await_callback<std::expected<ScanResult, std::string>>(
+      [&app_state, options = std::move(options)](auto complete) mutable {
+        const auto target_directory = std::filesystem::path(options.directory);
+        auto enqueued = watcher::enqueue_explicit_scan(
+            app_state, target_directory,
+            [&app_state, options = std::move(options), complete](bool cancelled) mutable {
+              if (cancelled) {
+                complete(std::unexpected("Asset scan cancelled"));
+                return;
+              }
+              auto scan_result = run_scan_directory_noexcept(app_state, options);
+              if (scan_result) {
+                const auto& result = scan_result.value();
+                if (!result.changes.empty() || !result.created_folders.empty() ||
+                    result.new_items > 0 || result.updated_items > 0 || result.missing_items > 0) {
+                  core::rpc::notification_hub::send_notification(app_state, "gallery.changed");
+                }
+              }
+              complete(std::move(scan_result));
+            });
+
+        if (!enqueued) {
+          complete(std::unexpected(enqueued.error()));
+        }
+      });
+}
+
+auto start_scan_task(core::AppState& app_state, ScanTaskRequest request)
+    -> std::expected<std::string, ScanTaskStartError> {
+  if (!app_state.gallery) {
+    return std::unexpected(ScanTaskStartError{.already_running = false,
+                                              .message = "Gallery state is not initialized"});
+  }
+
+  const auto task_type = request.task_type.empty() ? std::string("gallery.scanDirectory")
+                                                   : std::move(request.task_type);
+  const auto error_prefix = request.error_prefix.empty() ? std::string("Asset scan failed")
+                                                         : std::move(request.error_prefix);
+
+  {
+    std::lock_guard<std::mutex> lock(app_state.gallery->watcher_sync_mutex);
+    if (app_state.gallery->shutdown_requested.load(std::memory_order_acquire)) {
+      return std::unexpected(
+          ScanTaskStartError{.already_running = false, .message = "Gallery is shutting down"});
+    }
+    if (!app_state.gallery->active_scan_task_types.insert(task_type).second) {
+      return std::unexpected(ScanTaskStartError{
+          .already_running = true, .message = "Another gallery scan task is already running"});
+    }
+  }
+
+  // 在任务成功交接给编排队列前，任何提前返回或异常都必须释放对应类型的活跃标记。
+  auto active_guard = wil::scope_exit([&app_state, task_type]() {
+    std::lock_guard<std::mutex> lock(app_state.gallery->watcher_sync_mutex);
+    app_state.gallery->active_scan_task_types.erase(task_type);
+  });
+
+  auto task_id = core::tasks::create_task(app_state, task_type, request.options.directory);
+  if (task_id.empty()) {
+    return std::unexpected(ScanTaskStartError{.already_running = false,
+                                              .message = "Failed to create gallery scan task"});
+  }
+
+  const auto target_directory = std::filesystem::path(request.options.directory);
+  auto enqueued = watcher::enqueue_explicit_scan(
+      app_state, target_directory,
+      [&app_state, task_id, task_type, options = std::move(request.options), error_prefix,
+       post_scan_callback = std::move(request.post_scan_callback)](bool cancelled) mutable {
+        auto release_active_type = [&app_state, &task_type]() {
+          std::lock_guard<std::mutex> lock(app_state.gallery->watcher_sync_mutex);
+          app_state.gallery->active_scan_task_types.erase(task_type);
+        };
+        auto clear_active = wil::scope_exit([&release_active_type] { release_active_type(); });
+
+        if (cancelled) {
+          release_active_type();
+          clear_active.release();
+          core::tasks::complete_task_failed(app_state, task_id,
+                                            error_prefix + ": Asset scan cancelled");
+          return;
+        }
+
+        core::tasks::mark_task_running(app_state, task_id);
+
+        auto progress_callback = [&app_state, &task_id](const ScanProgress& progress) {
+          core::tasks::TaskProgress task_progress{
+              .stage = progress.stage,
+              .current = progress.current,
+              .total = progress.total,
+              .percent = progress.percent,
+              .message = progress.message,
+          };
+          core::tasks::update_task_progress(app_state, task_id, task_progress);
+        };
+
+        auto scan_result = run_scan_directory_noexcept(app_state, options, progress_callback);
+        if (!scan_result) {
+          auto error_message = error_prefix + ": " + scan_result.error();
+          Logger().error("{}", error_message);
+          release_active_type();
+          clear_active.release();
+          core::tasks::complete_task_failed(app_state, task_id, error_message);
+          return;
+        }
+
+        const auto& result = scan_result.value();
+        core::tasks::update_task_progress(
+            app_state, task_id,
+            core::tasks::TaskProgress{
+                .stage = "completed",
+                .current = result.total_files,
+                .total = result.total_files,
+                .percent = 100.0,
+                .message =
+                    std::format("Scanned {}, new {}, updated {}, missing {}", result.total_files,
+                                result.new_items, result.updated_items, result.missing_items),
+            });
+
+        // 在对外公布任务终态前释放防重标记，避免前端收到完成后立即发起下一次扫描被误拒。
+        release_active_type();
+        clear_active.release();
+        core::tasks::complete_task_success(app_state, task_id);
+        core::rpc::notification_hub::send_notification(app_state, "gallery.changed");
+
+        if (post_scan_callback) {
+          try {
+            post_scan_callback(result);
+          } catch (const std::exception& e) {
+            Logger().error("Gallery post_scan_callback failed: {}", e.what());
+          } catch (...) {
+            Logger().error("Gallery post_scan_callback failed with unknown error");
+          }
+        }
+      });
+
+  if (!enqueued) {
+    core::tasks::complete_task_failed(app_state, task_id, error_prefix + ": " + enqueued.error());
+    return std::unexpected(
+        ScanTaskStartError{.already_running = false, .message = enqueued.error()});
+  }
+
+  active_guard.release();
+  return task_id;
 }
 
 auto index_created_file(core::AppState& app_state, const std::filesystem::path& path)
