@@ -61,7 +61,7 @@ useEventListener(window, 'keydown', handleKeydown)
   <button
     v-if="showPointerNavigation && props.canPrevious"
     type="button"
-    class="surface-top absolute top-1/2 left-4 z-20 inline-flex h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full text-foreground/75 transition-all duration-200 hover:scale-105 hover:bg-black/50 hover:text-foreground active:scale-95 dark:hover:bg-white/20"
+    class="surface-top absolute top-1/2 left-4 z-20 inline-flex h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full text-foreground/75 transition-[transform,opacity,background-color,color] duration-200 hover:scale-105 hover:bg-black/50 hover:text-foreground active:scale-95 dark:hover:bg-white/20"
     :class="navigationButtonVisibilityClass"
     :style="heroAnimating ? { opacity: 0, pointerEvents: 'none' } : {}"
     :aria-label="t('gallery.lightbox.image.previousTitle')"
@@ -75,7 +75,7 @@ useEventListener(window, 'keydown', handleKeydown)
   <button
     v-if="showPointerNavigation && props.canNext"
     type="button"
-    class="surface-top absolute top-1/2 right-4 z-20 inline-flex h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full text-foreground/75 transition-all duration-200 hover:scale-105 hover:bg-black/50 hover:text-foreground active:scale-95 dark:hover:bg-white/20"
+    class="surface-top absolute top-1/2 right-4 z-20 inline-flex h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full text-foreground/75 transition-[transform,opacity,background-color,color] duration-200 hover:scale-105 hover:bg-black/50 hover:text-foreground active:scale-95 dark:hover:bg-white/20"
     :class="navigationButtonVisibilityClass"
     :style="heroAnimating ? { opacity: 0, pointerEvents: 'none' } : {}"
     :aria-label="t('gallery.lightbox.image.nextTitle')"

@@ -1183,7 +1183,38 @@ onUnmounted(() => {
             </div>
           </Transition>
 
+          <!-- 普通桌面模式：真实占位高度随开关同步过渡；暗房退场时保持占位原地淡出，避免扰动媒体区与反向 Hero。 -->
           <Transition
+            v-if="isReservedDesktopLayout"
+            :css="animationsEnabled"
+            enter-active-class="transition-[grid-template-rows,opacity] duration-[220ms] ease-out"
+            enter-from-class="grid-rows-[0fr] opacity-0"
+            enter-to-class="grid-rows-[1fr] opacity-100"
+            leave-active-class="transition-[grid-template-rows,opacity] duration-[220ms] ease-out"
+            leave-from-class="grid-rows-[1fr] opacity-100"
+            leave-to-class="grid-rows-[0fr] opacity-0"
+          >
+            <div
+              v-if="isLightboxChromeVisible && showFilmstrip"
+              data-lightbox-chrome
+              class="grid shrink-0"
+              :class="isClosing ? 'pointer-events-none' : 'pointer-events-auto'"
+            >
+              <div
+                class="min-h-0 overflow-hidden"
+                :class="[
+                  animationsEnabled ? 'transition-opacity duration-[160ms] ease-in' : '',
+                  isClosing ? 'opacity-0' : 'opacity-100',
+                ]"
+              >
+                <LightboxFilmstrip key="desktop" />
+              </div>
+            </div>
+          </Transition>
+
+          <!-- 沉浸模式：底片栏浮在媒体上方，不占文档流空间，保留纯位移滑入滑出。 -->
+          <Transition
+            v-else
             :css="animationsEnabled"
             appear
             enter-active-class="transition-all duration-300"
@@ -1198,7 +1229,8 @@ onUnmounted(() => {
               data-lightbox-chrome
               class="pointer-events-auto shrink-0"
             >
-              <LightboxFilmstrip />
+              <!-- Teleport 切换容器后滚动位置可能重置，重建虚拟列表以重新定位当前照片。 -->
+              <LightboxFilmstrip key="immersive" />
             </div>
           </Transition>
         </div>

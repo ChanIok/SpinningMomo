@@ -268,6 +268,7 @@ function collectCompareWebglSlots(): WebglRenderSlot[] {
   return slots
 }
 
+// 视口尺寸变化时在同帧 DOM 更新后立即同步重绘 WebGL，避免画布滞后一帧拉伸。
 watch(
   [width, height],
   ([w, h]) => {
@@ -278,10 +279,10 @@ watch(
         h,
         window.devicePixelRatio || 1
       )
-      photoSession.requestRender()
+      photoSession.surface.renderNow()
     }
   },
-  { immediate: true }
+  { immediate: true, flush: 'post' }
 )
 
 watch(

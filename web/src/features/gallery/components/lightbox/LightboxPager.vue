@@ -341,15 +341,16 @@ function collectWebglSlots(): WebglRenderSlot[] {
   return slots
 }
 
+// 视口尺寸变化时在同帧 DOM 更新后立即同步重绘 WebGL，避免画布 CSS 尺寸已变而绘图缓冲滞后一帧导致拉伸形变。
 watch(
   [width, height],
   ([w, h]) => {
     if (w > 0 && h > 0) {
       photoSession.setViewportMetrics(w, h, window.devicePixelRatio || 1)
-      photoSession.requestRender()
+      photoSession.surface.renderNow()
     }
   },
-  { immediate: true }
+  { immediate: true, flush: 'post' }
 )
 
 watch([swipeOffset, currentViewportOffset, swipePhase, swipePreviewPages, isVideo], () => {

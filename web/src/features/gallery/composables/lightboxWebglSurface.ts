@@ -482,9 +482,20 @@ export function createLightboxWebglSurface(
   }
 
   function renderNow(): boolean {
-    if (!ensureReady() || !gl || !program || !texcoordBuffer) return false
+    // 同步重绘已覆盖待执行的 rAF 帧，取消重复调度并统一唤醒等待首帧绘制的调用方。
+    if (renderFrame !== null) {
+      window.cancelAnimationFrame(renderFrame)
+      renderFrame = null
+    }
+    if (!ensureReady() || !gl || !program || !texcoordBuffer) {
+      flushPaintWaiters(false)
+      return false
+    }
     const size = resizeCanvas()
-    if (!size) return false
+    if (!size) {
+      flushPaintWaiters(false)
+      return false
+    }
 
     const slots = slotProvider ? slotProvider() : []
     gl.disable(gl.SCISSOR_TEST)
@@ -510,6 +521,7 @@ export function createLightboxWebglSurface(
       return false
     }
     onFrameRendered?.(paintedSlotIds)
+    flushPaintWaiters(drewAny)
     return drewAny
   }
 
@@ -517,8 +529,7 @@ export function createLightboxWebglSurface(
     if (renderFrame !== null) return
     renderFrame = window.requestAnimationFrame(() => {
       renderFrame = null
-      const painted = renderNow()
-      flushPaintWaiters(painted)
+      renderNow()
     })
   }
 

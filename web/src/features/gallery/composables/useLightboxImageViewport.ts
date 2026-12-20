@@ -1289,14 +1289,13 @@ export function useLightboxImageViewport(options: UseLightboxImageViewportOption
 
   watch(
     [width, height],
-    async () => {
+    () => {
       if (touchZoomTransition) {
         // 尺寸变化会改变目标适屏矩形；取消旧过渡，等待下一次手势重新计算。
         cancelTouchZoomAnimation()
       }
 
-      // 窗口尺寸变化后重新计算适屏位置或裁剪放大后的滚动范围。
-      await nextTick()
+      // flush: 'post' 时新布局已提交，同帧校正适屏原点或裁剪放大滚动范围，与 WebGL 同步重绘对齐。
       if (fitMode.value === 'contain') {
         syncViewportPosition()
         return

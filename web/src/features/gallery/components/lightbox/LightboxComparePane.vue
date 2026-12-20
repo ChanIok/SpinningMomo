@@ -209,20 +209,21 @@ function clampZoom(scale: number): number {
 function setViewportScroll(left: number, top: number) {
   const viewport = viewportRef.value
   if (!viewport) return
+  const prevLeft = viewport.scrollLeft
+  const prevTop = viewport.scrollTop
   const maxLeft = Math.max(viewport.scrollWidth - viewport.clientWidth, 0)
   const maxTop = Math.max(viewport.scrollHeight - viewport.clientHeight, 0)
   viewport.scrollLeft = clamp(left, 0, maxLeft)
   viewport.scrollTop = clamp(top, 0, maxTop)
-  session.requestRender()
+  if (viewport.scrollLeft !== prevLeft || viewport.scrollTop !== prevTop) {
+    session.requestRender()
+  }
 }
 
 function syncViewportCenter() {
-  const viewport = viewportRef.value
-  if (!viewport) return
+  if (!viewportRef.value) return
   if (props.fitMode === 'contain') {
-    viewport.scrollLeft = 0
-    viewport.scrollTop = 0
-    session.requestRender()
+    setViewportScroll(0, 0)
     return
   }
 
@@ -564,14 +565,12 @@ watch(normalizedRotation, async () => {
 
 watch(
   [viewportWidth, viewportHeight],
-  async () => {
-    await nextTick()
+  () => {
     if (props.fitMode === 'contain') {
       syncViewportCenter()
     } else if (viewportRef.value) {
       setViewportScroll(viewportRef.value.scrollLeft, viewportRef.value.scrollTop)
     }
-    session.requestRender()
   },
   { flush: 'post' }
 )
