@@ -11,7 +11,7 @@
 namespace embedded_locales {
 
 // Embedded English JSON content as string_view
-// Size: 6466 bytes
+// Size: 6524 bytes
 constexpr std::string_view en_us_json = R"EmbeddedJson({
   "version": "1.0",
 
@@ -37,6 +37,7 @@ constexpr std::string_view en_us_json = R"EmbeddedJson({
   "menu.photography_toggle": "Advanced Photography",
   "menu.preview_toggle": "Preview",
   "menu.recording_toggle": "Record",
+  "menu.composition_guides_toggle": "Composition guides",
   "menu.letterbox_toggle": "Letterbox",
   "menu.adb_mode": "ADB Mode",
 

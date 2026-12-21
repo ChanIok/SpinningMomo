@@ -10,6 +10,7 @@
 #include "core/state/app_state.hpp"
 #include "features/adb_mode/device_session.hpp"
 #include "features/adb_mode/usecase.hpp"
+#include "features/composition_guides/usecase.hpp"
 #include "features/letterbox/state.hpp"
 #include "features/letterbox/usecase.hpp"
 #include "features/overlay/state.hpp"
@@ -231,6 +232,16 @@ auto register_builtin_commands(core::AppState& state) -> void {
                                    return state.letterbox && state.letterbox->enabled;
                                  },
                              });
+
+  register_command(registry, {
+      .id = "composition_guides.toggle",
+      .i18n_key = "menu.composition_guides_toggle",
+      .is_toggle = true,
+      .action = [&state]() { features::composition_guides::toggle(state); },
+      .get_state = [&state]() { return state.settings->raw.features.composition_guides.enabled; },
+      .hotkey = HotkeyBinding{.modifiers = 0, .key = 0,
+                              .settings_path = "app.hotkey.composition_guides"},
+  });
 
   // 切换录制
   register_command(

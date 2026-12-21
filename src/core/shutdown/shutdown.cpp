@@ -11,6 +11,7 @@
 #include "core/state/app_state.hpp"
 #include "core/worker_pool/worker_pool.hpp"
 #include "extensions/infinity_nikki/photo_service.hpp"
+#include "features/composition_guides/usecase.hpp"
 #include "features/gallery/gallery.hpp"
 #include "features/letterbox/letterbox.hpp"
 #include "features/overlay/overlay.hpp"
@@ -57,6 +58,7 @@ auto shutdown_application(core::AppState& state) -> void {
   features::gallery::cleanup(state, std::move(shutdown_gallery_extensions));
 
   // 1. UI 清理
+  features::composition_guides::shutdown(state);
   ui::context_menu::cleanup(state);
   ui::tray_icon::destroy(state);
   ui::notification_window::cleanup(state);
