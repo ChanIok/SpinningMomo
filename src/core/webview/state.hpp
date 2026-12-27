@@ -41,6 +41,12 @@ struct WindowState {
   bool has_fullscreen_restore_state = false;
   DWORD fullscreen_restore_style = 0;
   WINDOWPLACEMENT fullscreen_restore_placement{sizeof(WINDOWPLACEMENT)};
+  HMONITOR current_monitor = nullptr;
+  bool has_display_hdr_snapshot = false;
+  bool display_hdr_active = false;
+  float display_max_luminance_nits = 1000.0f;
+  float display_sdr_white_level_nits = 203.0f;
+  float display_hdr_headroom = 1.0f;
 };
 
 // WebView核心资源

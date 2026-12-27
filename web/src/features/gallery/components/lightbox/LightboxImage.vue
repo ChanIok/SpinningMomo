@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { galleryApi } from '../../api'
 import { useGalleryLightbox, useLightboxImageViewport } from '../../composables'
 import { waitForLightboxImageReady } from '../../composables/lightboxDom'
-import type { WebglRenderSlot } from '../../composables/lightboxWebglSurface'
+import type { GpuRenderSlot } from '../../composables/lightboxGpuSurface'
 import {
   useLightboxPhotoSession,
   type PhotoSelection,
@@ -53,25 +53,25 @@ const fitMode = computed(() => store.lightbox.fitMode)
 const actualZoom = computed(() => store.lightbox.zoom)
 const rotationDegrees = computed(() => store.lightbox.rotationDegrees)
 
-const hasWebglAssetReady = computed(
+const hasGpuAssetReady = computed(
   () =>
     !currentFrame.value.useFallbackImg &&
     (currentFrame.value.tier === 'l1' || currentFrame.value.tier === 'l2')
 )
-const isCurrentWebglPainted = computed(
+const isCurrentGpuPainted = computed(
   () =>
     currentSelection.value !== null &&
     session.paintedVisitEpoch.value === currentSelection.value.visitEpoch
 )
-// 只有当前照片确实已在 WebGL 画布提交有效绘制后，才允许隐藏下层缩略图，避免揭盖瞬间露出空画布。
-const hasWebglFrame = computed(() => hasWebglAssetReady.value && isCurrentWebglPainted.value)
+// 只有当前照片确实已在 WebGPU 画布提交有效绘制后，才允许隐藏下层缩略图，避免揭盖瞬间露出空画布。
+const hasGpuFrame = computed(() => hasGpuAssetReady.value && isCurrentGpuPainted.value)
 const showFallbackImg = computed(
   () => currentFrame.value.useFallbackImg && Boolean(currentSelection.value?.url)
 )
 const fallbackUrl = computed(() =>
   showFallbackImg.value ? (currentSelection.value?.url ?? '') : ''
 )
-const originalLoaded = computed(() => hasWebglFrame.value || currentFrame.value.fallbackReady)
+const originalLoaded = computed(() => hasGpuFrame.value || currentFrame.value.fallbackReady)
 const thumbnailCoverVisible = computed(() => !originalLoaded.value)
 const imageError = computed(() => currentFrame.value.error)
 
@@ -112,7 +112,7 @@ const {
   stageRef,
   restoreThumbnailRef,
   waitForContentPainted: () =>
-    hasWebglAssetReady.value
+    hasGpuAssetReady.value
       ? session.surface.waitForNextPaint()
       : new Promise((resolve) => requestAnimationFrame(() => resolve(true))),
   displayAsset,
@@ -173,7 +173,7 @@ watch(rotationDegrees, () => {
   session.requestRender()
 })
 
-// 若 WebGL L1/L2 或降级原图先于慢缩略图画好，立刻完成首帧交接；thumbnailReady 为 false 以免启动无图 Hero。
+// 若 WebGPU L1/L2 或降级原图先于慢缩略图画好，立刻完成首帧交接；thumbnailReady 为 false 以免启动无图 Hero。
 watch(
   [originalLoaded, imageError],
   ([ready, failed]) => {
@@ -207,9 +207,9 @@ watch(
 
     syncViewportPosition()
 
-    if (hasWebglAssetReady.value) {
+    if (hasGpuAssetReady.value) {
       session.surface.renderNow()
-      if (isCurrentWebglPainted.value) {
+      if (isCurrentGpuPainted.value) {
         emitFrameReadyOnce(sel, false)
         return
       }
@@ -235,7 +235,7 @@ watch(
   { immediate: true, flush: 'post' }
 )
 
-// WebGL 不可用或单图降级到普通 <img> 时监听其真实解码结果（含挂载时已处于降级态的情况）。
+// WebGPU 不可用或单图降级到普通 <img> 时监听其真实解码结果（含挂载时已处于降级态的情况）。
 watch(
   [showFallbackImg, fallbackUrl, () => currentSelection.value?.visitEpoch],
   async ([active, url, epoch]) => {
@@ -306,8 +306,8 @@ onUnmounted(() => {
   viewportRef.value?.removeEventListener('scroll', handleViewportScroll)
 })
 
-// 为外层共享 WebGL 画布提供当前照片的精确绘制槽位（天然包含滚动、缩放、旋转与轨道偏移）。
-function getCurrentWebglSlot(canvasRect: DOMRect): WebglRenderSlot | null {
+// 为外层共享 WebGPU 画布提供当前照片的精确绘制槽位（天然包含滚动、缩放、旋转与轨道偏移）。
+function getCurrentGpuSlot(canvasRect: DOMRect): GpuRenderSlot | null {
   const sel = currentSelection.value
   const stage = stageRef.value
   if (!sel || !stage || imageError.value || showFallbackImg.value) return null
@@ -327,7 +327,7 @@ function getCurrentWebglSlot(canvasRect: DOMRect): WebglRenderSlot | null {
 }
 
 defineExpose({
-  getCurrentWebglSlot,
+  getCurrentGpuSlot,
   showFitMode,
   showActualSize,
   animateTouchZoomAtPoint,
@@ -365,7 +365,7 @@ defineExpose({
           @pointercancel="handleStagePointerCancel"
           @lostpointercapture="handleStageLostPointerCapture"
         >
-          <!-- WebGL 不可用或单图解码失败时的当前图单节点兜底。 -->
+          <!-- WebGPU 不可用或单图解码失败时的当前图单节点兜底。 -->
           <img
             v-if="fallbackUrl"
             :key="`${displayAsset.id}:${fallbackUrl}`"
@@ -409,7 +409,7 @@ defineExpose({
       </div>
     </div>
 
-    <!-- 触摸双击缩放使用缩略图代理执行平滑位移动画，动画结束前由外层隐藏 WebGL 画布。 -->
+    <!-- 触摸双击缩放使用缩略图代理执行平滑位移动画，动画结束前由外层隐藏 WebGPU 画布。 -->
     <img
       v-if="restoreThumbnailActive && displayAsset && !imageError"
       ref="restoreThumbnailRef"

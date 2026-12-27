@@ -1,5 +1,7 @@
 /// <reference lib="webworker" />
 
+import { parseUltraHdrJpeg, type GainMapMetadata } from './ultraHdrParser'
+
 interface DecodeFitMessage {
   type: 'fit'
   id: number
@@ -7,6 +9,7 @@ interface DecodeFitMessage {
   targetWidth: number
   targetHeight: number
   maxEdge: number
+  decodeHdr: boolean
 }
 
 interface StreamFullTilesMessage {
@@ -15,6 +18,7 @@ interface StreamFullTilesMessage {
   url: string
   maxTileEdge: number
   initialCredits: number
+  decodeHdr: boolean
 }
 
 interface AckTileMessage {
@@ -37,12 +41,15 @@ type LightboxTileWorkerResponse =
       width: number
       height: number
       bitmap: ImageBitmap
+      gainmapBitmap?: ImageBitmap
+      gainMapMeta?: GainMapMetadata
     }
   | {
       type: 'meta'
       id: number
       width: number
       height: number
+      gainMapMeta?: GainMapMetadata
     }
   | {
       type: 'tile'
@@ -52,6 +59,7 @@ type LightboxTileWorkerResponse =
       width: number
       height: number
       bitmap: ImageBitmap
+      gainmapBitmap?: ImageBitmap
     }
   | {
       type: 'complete'
@@ -128,12 +136,36 @@ function computeUniformTileRects(width: number, height: number, maxTileEdge: num
   return rects
 }
 
-async function fetchImageBlob(url: string, signal: AbortSignal): Promise<Blob> {
+async function fetchImageBuffer(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
   const response = await fetch(url, { signal })
   if (!response.ok) {
     throw new Error(`Failed to fetch image: ${response.status}`)
   }
-  return response.blob()
+  return response.arrayBuffer()
+}
+
+function mapProportionalRect(
+  rect: TileRect,
+  sourceWidth: number,
+  sourceHeight: number,
+  targetWidth: number,
+  targetHeight: number
+): TileRect {
+  if (sourceWidth === targetWidth && sourceHeight === targetHeight) {
+    return rect
+  }
+  const scaleX = targetWidth / Math.max(sourceWidth, 1)
+  const scaleY = targetHeight / Math.max(sourceHeight, 1)
+  const x = Math.min(Math.max(0, Math.floor(rect.x * scaleX)), Math.max(targetWidth - 1, 0))
+  const y = Math.min(Math.max(0, Math.floor(rect.y * scaleY)), Math.max(targetHeight - 1, 0))
+  const right = Math.min(targetWidth, Math.max(x + 1, Math.ceil((rect.x + rect.width) * scaleX)))
+  const bottom = Math.min(targetHeight, Math.max(y + 1, Math.ceil((rect.y + rect.height) * scaleY)))
+  return {
+    x,
+    y,
+    width: Math.max(1, right - x),
+    height: Math.max(1, bottom - y),
+  }
 }
 
 // 若部分移动浏览器忽略了 createImageBitmap 的 resizeWidth，兜底用 OffscreenCanvas 压回目标尺寸。
@@ -157,7 +189,7 @@ function downscaleIfOversized(bitmap: ImageBitmap, maxEdge: number): ImageBitmap
   return canvas.transferToImageBitmap()
 }
 
-// L1 原子任务：将原图解码并按高质量缩至视口目标尺寸，产出单张可转移 ImageBitmap。
+// L1 原子任务：将原图解码并按高质量缩至视口目标尺寸，Ultra HDR 同步拆出增益图与元数据。
 async function runFitTask(message: DecodeFitMessage) {
   const controller = new AbortController()
   activeController = controller
@@ -166,18 +198,23 @@ async function runFitTask(message: DecodeFitMessage) {
 
   try {
     if (!isActive(message.id)) return
-    const blob = await fetchImageBlob(message.url, controller.signal)
+    const buffer = await fetchImageBuffer(message.url, controller.signal)
     if (!isActive(message.id)) return
+
+    const ultraHdr = message.decodeHdr ? parseUltraHdrJpeg(buffer) : null
+    const primaryBlob = ultraHdr
+      ? new Blob([ultraHdr.primaryBytes], { type: 'image/jpeg' })
+      : new Blob([buffer])
 
     const hasExplicitTarget = message.targetWidth > 0 && message.targetHeight > 0
     const rawBitmap = hasExplicitTarget
-      ? await createImageBitmap(blob, {
+      ? await createImageBitmap(primaryBlob, {
           imageOrientation: 'from-image',
           resizeWidth: message.targetWidth,
           resizeHeight: message.targetHeight,
           resizeQuality: 'high',
         })
-      : await createImageBitmap(blob, { imageOrientation: 'from-image' })
+      : await createImageBitmap(primaryBlob, { imageOrientation: 'from-image' })
 
     if (!isActive(message.id)) {
       rawBitmap.close()
@@ -190,6 +227,36 @@ async function runFitTask(message: DecodeFitMessage) {
       return
     }
 
+    let finalGainmapBitmap: ImageBitmap | undefined
+    if (ultraHdr) {
+      const gainmapBlob = new Blob([ultraHdr.gainmapBytes], { type: 'image/jpeg' })
+      try {
+        const rawGainmap = await createImageBitmap(gainmapBlob, {
+          imageOrientation: 'from-image',
+          resizeWidth: finalBitmap.width,
+          resizeHeight: finalBitmap.height,
+          resizeQuality: 'high',
+        })
+        if (!isActive(message.id)) {
+          rawGainmap.close()
+          finalBitmap.close()
+          return
+        }
+        finalGainmapBitmap = downscaleIfOversized(rawGainmap, message.maxEdge)
+        if (!isActive(message.id)) {
+          finalGainmapBitmap.close()
+          finalBitmap.close()
+          return
+        }
+      } catch {
+        // 增益图损坏时仍保留 SDR 底图显示，不令整张照片失败。
+        finalGainmapBitmap = undefined
+      }
+    }
+
+    const transferables: Transferable[] = [finalBitmap]
+    if (finalGainmapBitmap) transferables.push(finalGainmapBitmap)
+
     finishedNormally = true
     self.postMessage(
       {
@@ -198,8 +265,10 @@ async function runFitTask(message: DecodeFitMessage) {
         width: finalBitmap.width,
         height: finalBitmap.height,
         bitmap: finalBitmap,
+        gainmapBitmap: finalGainmapBitmap,
+        gainMapMeta: finalGainmapBitmap ? ultraHdr?.metadata : undefined,
       } satisfies LightboxTileWorkerResponse,
-      [finalBitmap]
+      transferables
     )
   } catch (error) {
     if (isActive(message.id)) {
@@ -220,7 +289,7 @@ async function runFitTask(message: DecodeFitMessage) {
   }
 }
 
-// L2 原子任务：整图解码后按均匀网格与 credit 配额流式切出全分辨率瓦片。
+// L2 原子任务：整图解码后按均匀网格与 credit 配额流式切出全分辨率瓦片（Ultra HDR 同步切增益图）。
 async function runFullTilesTask(message: StreamFullTilesMessage) {
   const controller = new AbortController()
   activeController = controller
@@ -231,12 +300,30 @@ async function runFullTilesTask(message: StreamFullTilesMessage) {
 
   try {
     if (!isActive(message.id)) return
-    const blob = await fetchImageBlob(message.url, controller.signal)
+    const buffer = await fetchImageBuffer(message.url, controller.signal)
     if (!isActive(message.id)) return
 
-    const sourceBitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' })
+    const ultraHdr = message.decodeHdr ? parseUltraHdrJpeg(buffer) : null
+    const primaryBlob = ultraHdr
+      ? new Blob([ultraHdr.primaryBytes], { type: 'image/jpeg' })
+      : new Blob([buffer])
+
+    const sourceBitmap = await createImageBitmap(primaryBlob, { imageOrientation: 'from-image' })
+    let gainmapSourceBitmap: ImageBitmap | null = null
     try {
       if (!isActive(message.id)) return
+
+      if (ultraHdr) {
+        try {
+          const gainmapBlob = new Blob([ultraHdr.gainmapBytes], { type: 'image/jpeg' })
+          gainmapSourceBitmap = await createImageBitmap(gainmapBlob, {
+            imageOrientation: 'from-image',
+          })
+          if (!isActive(message.id)) return
+        } catch {
+          gainmapSourceBitmap = null
+        }
+      }
 
       const width = sourceBitmap.width
       const height = sourceBitmap.height
@@ -245,6 +332,7 @@ async function runFullTilesTask(message: StreamFullTilesMessage) {
         id: message.id,
         width,
         height,
+        gainMapMeta: gainmapSourceBitmap ? ultraHdr?.metadata : undefined,
       } satisfies LightboxTileWorkerResponse)
 
       const rects = computeUniformTileRects(width, height, message.maxTileEdge)
@@ -264,6 +352,37 @@ async function runFullTilesTask(message: StreamFullTilesMessage) {
           return
         }
 
+        let gainmapTileBitmap: ImageBitmap | undefined
+        if (gainmapSourceBitmap) {
+          const gainRect = mapProportionalRect(
+            rect,
+            width,
+            height,
+            gainmapSourceBitmap.width,
+            gainmapSourceBitmap.height
+          )
+          try {
+            gainmapTileBitmap = await createImageBitmap(
+              gainmapSourceBitmap,
+              gainRect.x,
+              gainRect.y,
+              gainRect.width,
+              gainRect.height
+            )
+          } catch (error) {
+            tileBitmap.close()
+            throw error
+          }
+          if (!isActive(message.id)) {
+            tileBitmap.close()
+            gainmapTileBitmap.close()
+            return
+          }
+        }
+
+        const transferables: Transferable[] = [tileBitmap]
+        if (gainmapTileBitmap) transferables.push(gainmapTileBitmap)
+
         self.postMessage(
           {
             type: 'tile',
@@ -273,8 +392,9 @@ async function runFullTilesTask(message: StreamFullTilesMessage) {
             width: rect.width,
             height: rect.height,
             bitmap: tileBitmap,
+            gainmapBitmap: gainmapTileBitmap,
           } satisfies LightboxTileWorkerResponse,
-          [tileBitmap]
+          transferables
         )
       }
 
@@ -284,6 +404,7 @@ async function runFullTilesTask(message: StreamFullTilesMessage) {
       }
     } finally {
       sourceBitmap.close()
+      gainmapSourceBitmap?.close()
     }
   } catch (error) {
     if (isActive(message.id)) {

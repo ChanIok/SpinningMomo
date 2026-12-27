@@ -1,7 +1,13 @@
+import type { GainMapMetadata } from '../workers/ultraHdrParser'
+
+export type { GainMapMetadata }
+
 export interface DecodedFitResult {
   width: number
   height: number
   bitmap: ImageBitmap
+  gainmapBitmap?: ImageBitmap
+  gainMapMeta?: GainMapMetadata
 }
 
 export interface DecodedTile {
@@ -10,6 +16,7 @@ export interface DecodedTile {
   width: number
   height: number
   bitmap: ImageBitmap
+  gainmapBitmap?: ImageBitmap
 }
 
 export interface FitDecodeRequest {
@@ -17,13 +24,15 @@ export interface FitDecodeRequest {
   targetWidth: number
   targetHeight: number
   maxEdge: number
+  decodeHdr?: boolean
 }
 
 export interface FullTilesDecodeRequest {
   url: string
   maxTileEdge: number
   initialCredits: number
-  onMeta: (size: { width: number; height: number }) => void
+  decodeHdr?: boolean
+  onMeta: (size: { width: number; height: number; gainMapMeta?: GainMapMetadata }) => void
   onTile: (tile: DecodedTile) => Promise<void>
 }
 
@@ -33,8 +42,16 @@ export interface DecodeHandle<T> {
 }
 
 type WorkerResponse =
-  | { type: 'fit_done'; id: number; width: number; height: number; bitmap: ImageBitmap }
-  | { type: 'meta'; id: number; width: number; height: number }
+  | {
+      type: 'fit_done'
+      id: number
+      width: number
+      height: number
+      bitmap: ImageBitmap
+      gainmapBitmap?: ImageBitmap
+      gainMapMeta?: GainMapMetadata
+    }
+  | { type: 'meta'; id: number; width: number; height: number; gainMapMeta?: GainMapMetadata }
   | {
       type: 'tile'
       id: number
@@ -43,6 +60,7 @@ type WorkerResponse =
       width: number
       height: number
       bitmap: ImageBitmap
+      gainmapBitmap?: ImageBitmap
     }
   | { type: 'complete'; id: number }
   | { type: 'cancelled'; id: number }
@@ -56,7 +74,7 @@ interface SlotActiveTask {
   inFlightTiles: number
   resolve: (value: unknown) => void
   reject: (error: unknown) => void
-  onMeta?: (size: { width: number; height: number }) => void
+  onMeta?: (size: { width: number; height: number; gainMapMeta?: GainMapMetadata }) => void
   onTile?: (tile: DecodedTile) => Promise<void>
 }
 
@@ -161,6 +179,7 @@ export function createLightboxTileWorkerPool(maxWorkers: number): LightboxTileWo
     if (!task || response.id !== task.id) {
       if (response.type === 'fit_done' || response.type === 'tile') {
         response.bitmap.close()
+        response.gainmapBitmap?.close()
       }
       return
     }
@@ -189,6 +208,7 @@ export function createLightboxTileWorkerPool(maxWorkers: number): LightboxTileWo
       releaseSlot(slot)
       if (wasCancelled) {
         response.bitmap.close()
+        response.gainmapBitmap?.close()
         task.resolve(null)
         return
       }
@@ -196,6 +216,8 @@ export function createLightboxTileWorkerPool(maxWorkers: number): LightboxTileWo
         width: response.width,
         height: response.height,
         bitmap: response.bitmap,
+        gainmapBitmap: response.gainmapBitmap,
+        gainMapMeta: response.gainMapMeta,
       } satisfies DecodedFitResult)
       return
     }
@@ -203,7 +225,11 @@ export function createLightboxTileWorkerPool(maxWorkers: number): LightboxTileWo
     if (response.type === 'meta') {
       if (task.cancelled) return
       try {
-        task.onMeta?.({ width: response.width, height: response.height })
+        task.onMeta?.({
+          width: response.width,
+          height: response.height,
+          gainMapMeta: response.gainMapMeta,
+        })
       } catch (error) {
         task.cancelled = true
         slot.worker?.postMessage({ type: 'cancel', id: task.id })
@@ -221,6 +247,7 @@ export function createLightboxTileWorkerPool(maxWorkers: number): LightboxTileWo
     // tile 消息
     if (task.cancelled || !task.onTile) {
       response.bitmap.close()
+      response.gainmapBitmap?.close()
       return
     }
 
@@ -232,6 +259,7 @@ export function createLightboxTileWorkerPool(maxWorkers: number): LightboxTileWo
         width: response.width,
         height: response.height,
         bitmap: response.bitmap,
+        gainmapBitmap: response.gainmapBitmap,
       })
       .then(() => {
         task.inFlightTiles = Math.max(0, task.inFlightTiles - 1)
@@ -308,6 +336,7 @@ export function createLightboxTileWorkerPool(maxWorkers: number): LightboxTileWo
         targetWidth: request.targetWidth,
         targetHeight: request.targetHeight,
         maxEdge: request.maxEdge,
+        decodeHdr: request.decodeHdr ?? true,
       })
     } catch (error) {
       // Worker 无法创建或通信时直接进入不可用态，由外层切换单图 <img> 兜底，不重入调度。
@@ -350,6 +379,7 @@ export function createLightboxTileWorkerPool(maxWorkers: number): LightboxTileWo
         url: request.url,
         maxTileEdge: request.maxTileEdge,
         initialCredits: request.initialCredits,
+        decodeHdr: request.decodeHdr ?? true,
       })
     } catch (error) {
       slot.task = null

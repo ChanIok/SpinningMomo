@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useElementSize } from '@vueuse/core'
 import { useGalleryLightbox } from '../../composables'
-import type { WebglRenderSlot } from '../../composables/lightboxWebglSurface'
+import type { GpuRenderSlot } from '../../composables/lightboxGpuSurface'
 import { useLightboxPhotoSession } from '../../composables/useLightboxPhotoSession'
 import { useGalleryStore } from '../../store'
 import type { LightboxCompareSide } from '../../types'
@@ -12,7 +12,7 @@ const ZOOM_STEP = 1.1
 const ACTUAL_SIZE_EPSILON = 0.001
 
 interface ComparePaneExposed {
-  getWebglSlot: (canvasRect: DOMRect) => WebglRenderSlot | null
+  getGpuSlot: (canvasRect: DOMRect) => GpuRenderSlot | null
   getFitScale: () => number
   getDisplayScale: () => number
   getScrollPosition: () => { left: number; top: number }
@@ -253,22 +253,22 @@ watch(
   { flush: 'post' }
 )
 
-function collectCompareWebglSlots(): WebglRenderSlot[] {
-  if (!photoSession.webglAvailable.value) return []
+function collectCompareGpuSlots(): GpuRenderSlot[] {
+  if (!photoSession.gpuAvailable.value) return []
   const canvas = photoSession.surface.getCanvas()
   if (!canvas) return []
   const canvasRect = canvas.getBoundingClientRect()
   if (canvasRect.width <= 0 || canvasRect.height <= 0) return []
 
-  const slots: WebglRenderSlot[] = []
-  const leftSlot = leftPaneRef.value?.getWebglSlot(canvasRect)
+  const slots: GpuRenderSlot[] = []
+  const leftSlot = leftPaneRef.value?.getGpuSlot(canvasRect)
   if (leftSlot) slots.push(leftSlot)
-  const rightSlot = rightPaneRef.value?.getWebglSlot(canvasRect)
+  const rightSlot = rightPaneRef.value?.getGpuSlot(canvasRect)
   if (rightSlot) slots.push(rightSlot)
   return slots
 }
 
-// 视口尺寸变化时在同帧 DOM 更新后立即同步重绘 WebGL，避免画布滞后一帧拉伸。
+// 视口尺寸变化时在同帧 DOM 更新后立即同步重绘 WebGPU，避免画布滞后一帧拉伸。
 watch(
   [width, height],
   ([w, h]) => {
@@ -293,7 +293,7 @@ watch(
 )
 
 onMounted(() => {
-  photoSession.surface.setSlotProvider(collectCompareWebglSlots)
+  photoSession.surface.setSlotProvider(collectCompareGpuSlots)
   photoSession.requestRender()
 })
 

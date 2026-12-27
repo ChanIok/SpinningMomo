@@ -88,7 +88,7 @@ const gallerySelection = useGallerySelection()
 const overlayHistory = useGalleryOverlayHistory()
 const lightboxPagerRef = ref<LightboxPagerExposed | null>(null)
 const lightboxCompareRef = ref<LightboxPagerExposed | null>(null)
-const webglCanvasRef = ref<HTMLCanvasElement | null>(null)
+const gpuCanvasRef = ref<HTMLCanvasElement | null>(null)
 const pagerRestoreHidden = ref(false)
 const lightboxRootRef = ref<HTMLElement | null>(null)
 const mediaViewportRef = ref<HTMLElement | null>(null)
@@ -98,15 +98,15 @@ const isCompareMode = computed(() => lightbox.isCompareMode.value)
 const activeViewportRef = computed(() =>
   isCompareMode.value ? lightboxCompareRef.value : lightboxPagerRef.value
 )
-const webglCanvasVisible = computed(
+const gpuCanvasVisible = computed(
   () =>
     !heroAnimating.value &&
     !(pagerRestoreHidden.value && !isCompareMode.value) &&
-    photoSession.webglAvailable.value
+    photoSession.gpuAvailable.value
 )
 
 watch(
-  webglCanvasRef,
+  gpuCanvasRef,
   (canvas) => {
     photoSession.surface.attachCanvas(canvas)
   },
@@ -1137,11 +1137,11 @@ onUnmounted(() => {
                   @vertical-gesture-cancel="handleVerticalGestureCancel"
                   @vertical-gesture-commit="handleVerticalGestureCommit"
                 />
-                <!-- 共享 WebGL2 画布：单图与双图对比复用同一上下文，模式切换零闪烁、零纹理重建。 -->
+                <!-- 共享 WebGPU HDR 画布：单图与双图对比复用同一上下文，模式切换零闪烁、零纹理重建。 -->
                 <canvas
-                  ref="webglCanvasRef"
+                  ref="gpuCanvasRef"
                   class="pointer-events-none absolute inset-0 z-[15] h-full w-full"
-                  :style="{ visibility: webglCanvasVisible ? 'visible' : 'hidden' }"
+                  :style="{ visibility: gpuCanvasVisible ? 'visible' : 'hidden' }"
                 />
                 <LightboxNavigationButtons
                   v-if="!isCompareMode"

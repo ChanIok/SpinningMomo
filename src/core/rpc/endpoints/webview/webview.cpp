@@ -11,6 +11,7 @@
 #include "core/state/app_state.hpp"
 #include "core/webview/state.hpp"
 #include "ui/webview_window/webview_window.hpp"
+#include "utils/graphics/hdr.hpp"
 #include "utils/string/string.hpp"
 
 namespace core::rpc::endpoints::webview {
@@ -35,6 +36,13 @@ struct FullscreenControlResult {
 struct WindowStateResult {
   bool maximized;
   bool fullscreen;
+};
+
+struct DisplayHdrInfoResult {
+  bool hdr_active = false;
+  float max_luminance_nits = 1000.0f;
+  float sdr_white_level_nits = 203.0f;
+  float hdr_headroom = 1.0f;
 };
 
 auto handle_minimize_window(core::AppState& app_state, [[maybe_unused]] const rfl::Generic& params)
@@ -96,6 +104,23 @@ auto handle_get_window_state(core::AppState& app_state, [[maybe_unused]] const r
   };
 }
 
+auto handle_get_display_hdr_info(core::AppState& app_state,
+                                 [[maybe_unused]] const rfl::Generic& params)
+    -> asio::awaitable<core::rpc::RpcResult<DisplayHdrInfoResult>> {
+  DisplayHdrInfoResult result{};
+  if (app_state.webview && app_state.webview->window.webview_hwnd) {
+    if (auto info =
+            utils::graphics::hdr::query_monitor_hdr_info(app_state.webview->window.webview_hwnd);
+        info) {
+      result.hdr_active = info->hdr_active;
+      result.max_luminance_nits = info->max_luminance_nits;
+      result.sdr_white_level_nits = info->sdr_white_level_nits;
+      result.hdr_headroom = info->hdr_headroom;
+    }
+  }
+  co_return result;
+}
+
 auto handle_activate_window(core::AppState& app_state, const ActivateWindowParams& params)
     -> asio::awaitable<core::rpc::RpcResult<WindowControlResult>> {
   ui::webview_window::activate_window(app_state, utils::string::FromUtf8(params.route));
@@ -106,6 +131,10 @@ auto register_all(core::AppState& app_state) -> void {
   core::rpc::register_method<rfl::Generic, WindowStateResult>(
       app_state, app_state.rpc->registry, "webview.getWindowState", handle_get_window_state,
       "Get current window state for the webview host window");
+
+  core::rpc::register_method<rfl::Generic, DisplayHdrInfoResult>(
+      app_state, app_state.rpc->registry, "webview.getDisplayHdrInfo", handle_get_display_hdr_info,
+      "Get current monitor HDR state and headroom for the webview host window");
 
   core::rpc::register_method<rfl::Generic, WindowControlResult>(
       app_state, app_state.rpc->registry, "webview.minimize", handle_minimize_window,

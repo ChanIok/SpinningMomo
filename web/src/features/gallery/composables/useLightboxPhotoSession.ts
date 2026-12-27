@@ -14,6 +14,7 @@ import { LIGHTBOX_TILE_PREFETCH_CREDITS } from '../constants'
 import { isGalleryTouchInput } from '../input'
 import { useGalleryStore } from '../store'
 import type { Asset, LightboxCompareSide } from '../types'
+import { waitForLightboxImageReady } from './lightboxDom'
 import {
   computeDirectionAwareOffsets,
   computeEffectiveTileMaxEdge,
@@ -30,14 +31,16 @@ import {
   createLightboxTileWorkerPool,
   type DecodeHandle,
   type DecodedFitResult,
+  type GainMapMetadata,
   type LightboxTileWorkerPool,
 } from './lightboxTileWorkerPool'
 import {
-  createLightboxWebglSurface,
+  createLightboxGpuSurface,
   type GpuImageEntry,
   type GpuTileTexture,
-  type LightboxWebglSurface,
-} from './lightboxWebglSurface'
+  type LightboxGpuSurface,
+} from './lightboxGpuSurface'
+import { useLightboxHdrHeadroom } from './useLightboxHdrHeadroom'
 import { useGalleryData } from './useGalleryData'
 
 export type LightboxPhotoTier = 'none' | 'l0' | 'l1' | 'l2'
@@ -94,6 +97,12 @@ interface InFlightL2Job {
   handle: DecodeHandle<boolean>
 }
 
+interface InFlightImgPrefetch {
+  url: string
+  image: HTMLImageElement
+  cancelled: boolean
+}
+
 interface CompareZoomState {
   url: string
   isZoomed: boolean
@@ -110,15 +119,15 @@ interface DesiredNeighborTarget {
 export interface LightboxPhotoSession {
   readonly currentSelection: Readonly<ShallowRef<PhotoSelection | null>>
   readonly currentFrame: Readonly<ShallowRef<CurrentPhotoFrame>>
-  /** 共享 WebGL 画布最近一次确实提交了有效绘制的当前照片 visitEpoch（0 表示当前画布尚未画出当前照片）。 */
+  /** 共享 WebGPU 画布最近一次确实提交了有效绘制的当前照片 visitEpoch（0 表示当前画布尚未画出当前照片）。 */
   readonly paintedVisitEpoch: Readonly<ShallowRef<number>>
-  /** 共享 WebGL 画布最近一次确实提交了有效绘制的所有槽位 ID 集合（含邻页 page:<assetId>）。 */
+  /** 共享 WebGPU 画布最近一次确实提交了有效绘制的所有槽位 ID 集合（含邻页 page:<assetId>）。 */
   readonly paintedSlotIds: Readonly<ShallowRef<ReadonlySet<string>>>
-  /** 共享 WebGL 画布是否全局可用（区别于单张照片的 useFallbackImg 降级）。 */
-  readonly webglAvailable: Readonly<ShallowRef<boolean>>
+  /** 共享 WebGPU 画布是否全局可用（区别于单张照片的 useFallbackImg 降级）。 */
+  readonly gpuAvailable: Readonly<ShallowRef<boolean>>
   /** L1/L2 缓存变化版本号，供 Pager 响应用来决定相邻滑页是否隐藏托底缩略图并重绘。 */
   readonly cacheVersion: Readonly<ShallowRef<number>>
-  readonly surface: LightboxWebglSurface
+  readonly surface: LightboxGpuSurface
   getRenderEntryForAsset: (asset: Asset | null | undefined) => GpuImageEntry | null
   hasReadyEntryForAsset: (asset: Asset | null | undefined) => boolean
   hasAssetDecodeFailed: (asset: Asset | null | undefined) => boolean
@@ -158,7 +167,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
   const currentFrame = shallowRef<CurrentPhotoFrame>(EMPTY_FRAME)
   const paintedVisitEpoch = shallowRef(0)
   const paintedSlotIds = shallowRef<ReadonlySet<string>>(new Set())
-  const webglAvailable = shallowRef(true)
+  const gpuAvailable = shallowRef(true)
   const cacheVersion = shallowRef(0)
 
   let policy: LightboxPhotoPolicy = DESKTOP_LIGHTBOX_PHOTO_POLICY
@@ -174,7 +183,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
   let viewportDpr = typeof window !== 'undefined' ? Math.max(window.devicePixelRatio || 1, 1) : 1
   let l1BucketEdge = 2560
 
-  let webglFallbackMode = false
+  let gpuFallbackMode = false
   let workerFatalUnavailable = false
   let thumbnailReadyForEpoch = false
   let thumbnailErrorForEpoch = false
@@ -192,8 +201,12 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
   const inFlightFits = new Map<string, InFlightFitJob>()
   let inFlightL2: InFlightL2Job | null = null
   const failedPrefetchKeys = new Set<string>()
+  const measuredL1Bytes = new Map<string, number>()
   const failedCompareL1Urls = new Set<string>()
   const failedCompareL2Urls = new Set<string>()
+  const fallbackImgPreloadCache = new Map<string, HTMLImageElement>()
+  let inFlightImgPrefetch: InFlightImgPrefetch | null = null
+  const failedImgPrefetchUrls = new Set<string>()
   const loadingNeighborPages = new Set<number>()
   let lastCompareActiveSide: LightboxCompareSide | null = null
   let lastCompareActiveIndex: number | null = null
@@ -265,11 +278,15 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     return urls
   }
 
-  const surface = createLightboxWebglSurface({
+  const surface = createLightboxGpuSurface({
     onCanvasAttached: handleSurfaceCanvasAttached,
     onFrameRendered: handleSurfaceFrameRendered,
     onContextLost: handleSurfaceContextLost,
     onContextRestored: handleSurfaceContextRestored,
+  })
+
+  useLightboxHdrHeadroom((headroom) => {
+    surface.setHdrHeadroom(headroom)
   })
 
   function handleSurfaceFrameRendered(nextPaintedSlotIds: ReadonlySet<string>) {
@@ -287,12 +304,12 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     }
   }
 
-  function isGlPipelineActive(): boolean {
-    return !webglFallbackMode && !workerFatalUnavailable && surface.isAvailable()
+  function isGpuPipelineActive(): boolean {
+    return !gpuFallbackMode && !workerFatalUnavailable && surface.isAvailable()
   }
 
-  function syncWebglAvailable() {
-    webglAvailable.value = isGlPipelineActive()
+  function syncGpuAvailable() {
+    gpuAvailable.value = isGpuPipelineActive()
   }
 
   function isSessionInteractive(): boolean {
@@ -358,6 +375,23 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     if (released) bumpCacheVersion()
   }
 
+  function cancelInFlightImgPrefetch() {
+    const job = inFlightImgPrefetch
+    if (!job) return
+    inFlightImgPrefetch = null
+    job.cancelled = true
+    job.image.src = ''
+  }
+
+  function clearFallbackImgPrefetch() {
+    cancelInFlightImgPrefetch()
+    for (const image of fallbackImgPreloadCache.values()) {
+      image.src = ''
+    }
+    fallbackImgPreloadCache.clear()
+    failedImgPrefetchUrls.clear()
+  }
+
   function cancelAllInFlightFits() {
     for (const job of inFlightFits.values()) {
       job.cancelled = true
@@ -404,7 +438,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
   }
 
   function getRenderEntryForAsset(asset: Asset | null | undefined): GpuImageEntry | null {
-    if (!asset || asset.type === 'video' || !isGlPipelineActive()) {
+    if (!asset || asset.type === 'video' || !isGpuPipelineActive()) {
       return null
     }
     const url = galleryApi.getAssetUrl(asset)
@@ -433,9 +467,9 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       return
     }
 
-    const glActive = isGlPipelineActive()
-    const l2 = glActive ? getValidL2(sel.url) : null
-    const l1 = glActive ? getValidL1(sel.url) : null
+    const gpuActive = isGpuPipelineActive()
+    const l2 = gpuActive ? getValidL2(sel.url) : null
+    const l1 = gpuActive ? getValidL1(sel.url) : null
 
     if (l2) {
       currentFrame.value = {
@@ -463,9 +497,9 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       return
     }
 
-    // WebGL/Worker 不可用，或当前图 L1 解码失败且没有进行中的 L2，统一回退单节点 <img>。
+    // WebGPU/Worker 不可用，或当前图 L1 解码失败且没有进行中的 L2，统一回退单节点 <img>。
     const useFallbackImg =
-      !glActive ||
+      !gpuActive ||
       (l1FailedForEpoch && !inFlightL2 && (!shouldCurrentRequestL2() || l2FailedForEpoch))
     const fallbackReady = useFallbackImg && fallbackImgReadyForEpoch
     const originalFailed = useFallbackImg && fallbackImgFailedForEpoch
@@ -493,9 +527,12 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     l2Cache.clear()
     paintedVisitEpoch.value = 0
     paintedSlotIds.value = new Set()
-    syncWebglAvailable()
+    syncGpuAvailable()
     bumpCacheVersion()
     syncCurrentFrame()
+    if (isSessionInteractive()) {
+      scheduleFallbackImgPrefetch()
+    }
   }
 
   function handleSurfaceCanvasAttached() {
@@ -503,8 +540,9 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       handleSurfaceContextLost()
       return
     }
-    webglFallbackMode = false
-    syncWebglAvailable()
+    clearFallbackImgPrefetch()
+    gpuFallbackMode = false
+    syncGpuAvailable()
     syncCurrentFrame()
     if (isSessionInteractive()) {
       armL2DwellTimerIfNeeded()
@@ -514,17 +552,18 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
   }
 
   function handleSurfaceContextLost() {
-    webglFallbackMode = true
+    gpuFallbackMode = true
     enterGlobalFallback()
   }
 
   function handleSurfaceContextRestored() {
-    webglFallbackMode = false
+    clearFallbackImgPrefetch()
+    gpuFallbackMode = false
     l1FailedForEpoch = false
     l2FailedForEpoch = false
     failedCompareL1Urls.clear()
     failedCompareL2Urls.clear()
-    syncWebglAvailable()
+    syncGpuAvailable()
     syncCurrentFrame()
     if (isSessionInteractive()) {
       armL2DwellTimerIfNeeded()
@@ -663,7 +702,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
 
   function shouldCurrentRequestL2(): boolean {
     const sel = currentSelection.value
-    if (!sel || l2FailedForEpoch || !isGlPipelineActive()) return false
+    if (!sel || l2FailedForEpoch || !isGpuPipelineActive()) return false
     if (getValidL2(sel.url)) return false
 
     const maxTex = surface.getMaxTextureSize()
@@ -694,7 +733,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
   }
 
   function shouldCompareAssetRequestL2(asset: Asset, url: string): boolean {
-    if (!isGlPipelineActive() || failedCompareL2Urls.has(url) || getValidL2(url)) return false
+    if (!isGpuPipelineActive() || failedCompareL2Urls.has(url) || getValidL2(url)) return false
 
     const maxTex = surface.getMaxTextureSize()
     const dims = computeL1Dimensions(asset.width ?? 0, asset.height ?? 0, l1BucketEdge, maxTex)
@@ -728,7 +767,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       !sel ||
       !isSessionInteractive() ||
       policy.l2DwellMs === null ||
-      !isGlPipelineActive() ||
+      !isGpuPipelineActive() ||
       l2DwellElapsedForEpoch ||
       l2FailedForEpoch ||
       getValidL2(sel.url)
@@ -771,8 +810,28 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     return workerPool
   }
 
-  function getPrefetchFailureKey(url: string, bucketEdge: number): string {
+  function getBucketUrlKey(url: string, bucketEdge: number): string {
     return `${url}@${bucketEdge}`
+  }
+
+  // 优先复用实测上传显存（如 HDR 双纹理为单层两倍），避免预估偏小导致预热反复准入后又被驱逐。
+  function estimateL1BytesForAsset(
+    asset: Asset,
+    url: string,
+    bucketEdge: number,
+    maxTex: number,
+    fallbackWhenUnknown = true
+  ): number {
+    const measured = measuredL1Bytes.get(getBucketUrlKey(url, bucketEdge))
+    if (measured !== undefined) return measured
+
+    const target = computeL1Dimensions(asset.width ?? 0, asset.height ?? 0, bucketEdge, maxTex)
+    if (target.width > 0 && target.height > 0) {
+      return estimateTextureBytes(target.width, target.height, true)
+    }
+    return fallbackWhenUnknown
+      ? estimateTextureBytes(bucketEdge, Math.round((bucketEdge * 9) / 16), true)
+      : 0
   }
 
   function startL1Job(
@@ -781,20 +840,13 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     priority: 'foreground' | 'prefetch',
     targetBucket: number
   ): boolean {
-    if (inFlightFits.has(url)) return false
-    if (!surface.ensureReady()) {
-      handleSurfaceContextLost()
-      return false
-    }
+    if (inFlightFits.has(url) || !surface.ensureReady()) return false
 
     const maxTex = surface.getMaxTextureSize()
     const srcW = asset.width ?? 0
     const srcH = asset.height ?? 0
     const target = computeL1Dimensions(srcW, srcH, targetBucket, maxTex)
-    const estimatedBytes =
-      target.width > 0 && target.height > 0
-        ? estimateTextureBytes(target.width, target.height, true)
-        : estimateTextureBytes(targetBucket, Math.round((targetBucket * 9) / 16), true)
+    const estimatedBytes = estimateL1BytesForAsset(asset, url, targetBucket, maxTex, true)
 
     const pool = ensureWorkerPool()
     const handle = pool.startFit({
@@ -802,6 +854,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       targetWidth: target.width,
       targetHeight: target.height,
       maxEdge: Math.min(targetBucket, maxTex),
+      decodeHdr: surface.isHdrOutputSupported(),
     })
     if (!handle) return false
 
@@ -819,6 +872,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       .then(async (decoded) => {
         if (!decoded || job.cancelled || !isSessionInteractive()) {
           decoded?.bitmap.close()
+          decoded?.gainmapBitmap?.close()
           return
         }
 
@@ -827,6 +881,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
         const uploadContextGen = surface.getContextGeneration()
         const tile = await surface.uploadTile({
           bitmap: decoded.bitmap,
+          gainmapBitmap: decoded.gainmapBitmap,
           x: 0,
           y: 0,
           width: sourceWidth,
@@ -851,6 +906,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
           sourceWidth,
           sourceHeight,
           tiles: [tile],
+          gainMapMeta: decoded.gainMapMeta,
           bytes: tile.bytes,
           contextGeneration: uploadContextGen,
         }
@@ -862,6 +918,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
         }
 
         const isFullRes = srcW > 0 && srcH > 0 && tile.texWidth >= srcW && tile.texHeight >= srcH
+        measuredL1Bytes.set(getBucketUrlKey(url, targetBucket), tile.bytes)
         l1Cache.set(url, {
           url,
           bucketEdge: targetBucket,
@@ -870,7 +927,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
           texHeight: tile.texHeight,
           entry,
         })
-        failedPrefetchKeys.delete(getPrefetchFailureKey(url, targetBucket))
+        failedPrefetchKeys.delete(getBucketUrlKey(url, targetBucket))
         failedCompareL1Urls.delete(url)
         bumpCacheVersion()
 
@@ -894,7 +951,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
           bumpCacheVersion()
         } else {
           // 记住坏邻图，避免同一轮预热陷入无限重试循环；用户真正切到该图时仍允许前景重试一次。
-          failedPrefetchKeys.add(getPrefetchFailureKey(url, targetBucket))
+          failedPrefetchKeys.add(getBucketUrlKey(url, targetBucket))
         }
       })
       .finally(() => {
@@ -920,6 +977,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     const tiles: GpuTileTexture[] = []
     let actualWidth = asset.width ?? 0
     let actualHeight = asset.height ?? 0
+    let gainMapMeta: GainMapMetadata | undefined
 
     const isJobStillRelevant = () =>
       expectedEpoch !== null
@@ -931,6 +989,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       url,
       maxTileEdge,
       initialCredits: LIGHTBOX_TILE_PREFETCH_CREDITS,
+      decodeHdr: surface.isHdrOutputSupported(),
       onMeta: (size) => {
         if (
           asset.width &&
@@ -943,10 +1002,12 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
         }
         actualWidth = size.width
         actualHeight = size.height
+        gainMapMeta = size.gainMapMeta
       },
       onTile: async (decodedTile) => {
         const uploaded = await surface.uploadTile({
           bitmap: decodedTile.bitmap,
+          gainmapBitmap: decodedTile.gainmapBitmap,
           x: decodedTile.x,
           y: decodedTile.y,
           width: decodedTile.width,
@@ -1002,6 +1063,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
             sourceWidth: actualWidth,
             sourceHeight: actualHeight,
             tiles,
+            gainMapMeta,
             bytes: totalBytes,
             contextGeneration,
           },
@@ -1023,6 +1085,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
         job.handle.cancel()
         surface.releaseTiles(tiles, contextGeneration)
         if (wasAlreadyCancelled) return
+        if (inFlightL2 === job) inFlightL2 = null
         if (isJobStillRelevant()) {
           console.warn('[gallery:lightbox] Failed to load lightbox L2 tiles:', error)
           if (expectedEpoch !== null) {
@@ -1072,9 +1135,86 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       })
   }
 
+  // WebGPU 不可用（如局域网明文 HTTP 手机）时的极简 <img> 预热：前景就绪优先、串行并发 1、仅保留当前邻图窗口。
+  function scheduleFallbackImgPrefetch() {
+    if (!isSessionInteractive() || isGpuPipelineActive()) return
+
+    if (!store.view.preloadOriginalImagesForLightbox) {
+      clearFallbackImgPrefetch()
+      return
+    }
+
+    const foregroundUrls = getForegroundUrlSet()
+    const neighbors = computeDesiredNeighbors()
+    const keepUrls = new Set<string>(foregroundUrls)
+    for (const target of neighbors) {
+      keepUrls.add(target.url)
+    }
+
+    for (const [url, image] of fallbackImgPreloadCache) {
+      if (keepUrls.has(url)) continue
+      image.src = ''
+      fallbackImgPreloadCache.delete(url)
+    }
+
+    if (inFlightImgPrefetch && !keepUrls.has(inFlightImgPrefetch.url)) {
+      cancelInFlightImgPrefetch()
+    }
+
+    // 单图模式下先让当前可见原图完成加载解码，避免后台预热抢占带宽和解码线程。
+    if (
+      !isCompareMode.value &&
+      currentSelection.value &&
+      !fallbackImgReadyForEpoch &&
+      !fallbackImgFailedForEpoch
+    ) {
+      return
+    }
+
+    requestUnloadedNeighborPages()
+    if (inFlightImgPrefetch) return
+
+    const nextTarget = neighbors.find(
+      (target) => !fallbackImgPreloadCache.has(target.url) && !failedImgPrefetchUrls.has(target.url)
+    )
+    if (!nextTarget) return
+
+    const image = new Image()
+    image.decoding = 'async'
+    image.src = nextTarget.url
+    const job: InFlightImgPrefetch = { url: nextTarget.url, image, cancelled: false }
+    inFlightImgPrefetch = job
+
+    void waitForLightboxImageReady(image)
+      .then((ready) => {
+        if (inFlightImgPrefetch === job) inFlightImgPrefetch = null
+        if (job.cancelled || !isSessionInteractive() || isGpuPipelineActive()) {
+          image.src = ''
+          return
+        }
+        if (ready) {
+          fallbackImgPreloadCache.set(nextTarget.url, image)
+        } else {
+          image.src = ''
+          failedImgPrefetchUrls.add(nextTarget.url)
+        }
+      })
+      .finally(() => {
+        if (inFlightImgPrefetch === job) inFlightImgPrefetch = null
+        if (isSessionInteractive() && !isGpuPipelineActive()) {
+          scheduleFallbackImgPrefetch()
+        }
+      })
+  }
+
   // 拉取式调度器：每次根据最新期望窗口重算所有在途任务，绝不积压过期的连续导航指令。
   function schedule() {
-    if (!isSessionInteractive() || !isGlPipelineActive() || !surface.hasCanvas()) {
+    if (!isSessionInteractive()) return
+    if (!isGpuPipelineActive()) {
+      scheduleFallbackImgPrefetch()
+      return
+    }
+    if (!surface.ensureReady()) {
       return
     }
 
@@ -1128,16 +1268,13 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
           (!inFlightL2 || inFlightL2.url !== target.url)
         ) {
           foregroundNeedsSlot = true
-          const estTarget = computeL1Dimensions(
-            target.asset.width ?? 0,
-            target.asset.height ?? 0,
+          const estBytes = estimateL1BytesForAsset(
+            target.asset,
+            target.url,
             l1BucketEdge,
-            maxTex
+            maxTex,
+            false
           )
-          const estBytes =
-            estTarget.width > 0 && estTarget.height > 0
-              ? estimateTextureBytes(estTarget.width, estTarget.height, true)
-              : 0
           evictL1ForCandidate(ranks, estBytes, existingL1 ? 0 : 1, 0)
           if (!startL1Job(target.asset, target.url, 'foreground', l1BucketEdge)) {
             cancelLowestPriorityPrefetch(ranks)
@@ -1172,16 +1309,13 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
           !inFlightL2
         ) {
           foregroundNeedsSlot = true
-          const estTarget = computeL1Dimensions(
-            sel.asset.width ?? 0,
-            sel.asset.height ?? 0,
+          const estBytes = estimateL1BytesForAsset(
+            sel.asset,
+            sel.url,
             l1BucketEdge,
-            surface.getMaxTextureSize()
+            surface.getMaxTextureSize(),
+            false
           )
-          const estBytes =
-            estTarget.width > 0 && estTarget.height > 0
-              ? estimateTextureBytes(estTarget.width, estTarget.height, true)
-              : 0
           evictL1ForCandidate(ranks, estBytes, existingL1 ? 0 : 1, 0)
           if (!startL1Job(sel.asset, sel.url, 'foreground', l1BucketEdge)) {
             cancelLowestPriorityPrefetch(ranks)
@@ -1206,20 +1340,11 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     for (const target of neighbors) {
       if (pool.idleCount <= 0) break
       if (inFlightFits.has(target.url)) continue
-      if (failedPrefetchKeys.has(getPrefetchFailureKey(target.url, l1BucketEdge))) continue
+      if (failedPrefetchKeys.has(getBucketUrlKey(target.url, l1BucketEdge))) continue
       const cached = getValidL1(target.url)
       if (cached && isL1FreshForBucket(cached)) continue
 
-      const dims = computeL1Dimensions(
-        target.asset.width ?? 0,
-        target.asset.height ?? 0,
-        l1BucketEdge,
-        maxTex
-      )
-      const estBytes =
-        dims.width > 0 && dims.height > 0
-          ? estimateTextureBytes(dims.width, dims.height, true)
-          : estimateTextureBytes(l1BucketEdge, Math.round((l1BucketEdge * 9) / 16), true)
+      const estBytes = estimateL1BytesForAsset(target.asset, target.url, l1BucketEdge, maxTex, true)
 
       const extraCount = cached ? 0 : 1
       if (!evictL1ForCandidate(ranks, estBytes, extraCount, target.rank)) {
@@ -1254,9 +1379,11 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     clearL2DwellTimer()
     loadingNeighborPages.clear()
     failedPrefetchKeys.clear()
+    measuredL1Bytes.clear()
     failedCompareL1Urls.clear()
     failedCompareL2Urls.clear()
     cancelAllInFlightFits()
+    clearFallbackImgPrefetch()
     releaseAllL2()
     releaseAllL1Cache()
     surface.drainUploads()
@@ -1273,7 +1400,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     compareZoomStates.left = { url: '', isZoomed: false, displayScale: 1 }
     compareZoomStates.right = { url: '', isZoomed: false, displayScale: 1 }
     navDirection = 1
-    webglFallbackMode = false
+    gpuFallbackMode = !surface.isAvailable()
     workerFatalUnavailable = false
     zoomActiveForEpoch = false
     zoomDisplayScaleForEpoch = 1
@@ -1284,7 +1411,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     thumbnailErrorForEpoch = false
     fallbackImgReadyForEpoch = false
     fallbackImgFailedForEpoch = false
-    syncWebglAvailable()
+    syncGpuAvailable()
   }
 
   function handleSelectionChange() {
@@ -1306,14 +1433,15 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
         viewportDpr,
         policy.l1EdgeBuckets
       )
-      webglFallbackMode = !surface.isAvailable()
-      syncWebglAvailable()
+      gpuFallbackMode = !surface.isAvailable()
+      syncGpuAvailable()
     }
 
     if (store.lightbox.isClosing) {
       clearL2DwellTimer()
       cancelAllInFlightFits()
       cancelInFlightL2()
+      cancelInFlightImgPrefetch()
       return
     }
 
@@ -1452,6 +1580,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       if (sel) releaseL2ForUrl(sel.url)
       syncCurrentFrame()
       surface.requestRender()
+      schedule()
     } else {
       armL2DwellTimerIfNeeded()
     }
@@ -1485,6 +1614,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
       ) {
         releaseL2ForUrl(candidateUrl)
         surface.requestRender()
+        schedule()
       }
     }
   }
@@ -1507,6 +1637,9 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     fallbackImgReadyForEpoch = true
     fallbackImgFailedForEpoch = false
     syncCurrentFrame()
+    if (isSessionInteractive() && !isGpuPipelineActive()) {
+      scheduleFallbackImgPrefetch()
+    }
   }
 
   function notifyFallbackImgError(epoch: number) {
@@ -1514,6 +1647,9 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     fallbackImgReadyForEpoch = false
     fallbackImgFailedForEpoch = true
     syncCurrentFrame()
+    if (isSessionInteractive() && !isGpuPipelineActive()) {
+      scheduleFallbackImgPrefetch()
+    }
   }
 
   watch(
@@ -1561,7 +1697,7 @@ export function provideLightboxPhotoSession(): LightboxPhotoSession {
     currentFrame,
     paintedVisitEpoch,
     paintedSlotIds,
-    webglAvailable,
+    gpuAvailable,
     cacheVersion,
     surface,
     getRenderEntryForAsset,

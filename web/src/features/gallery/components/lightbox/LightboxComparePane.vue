@@ -11,7 +11,7 @@ import {
   hasCompareAssetDrag,
   readCompareAssetDragId,
 } from '../../composables/useGalleryDragPayload'
-import type { WebglRenderSlot } from '../../composables/lightboxWebglSurface'
+import type { GpuRenderSlot } from '../../composables/lightboxGpuSurface'
 import { useLightboxPhotoSession } from '../../composables/useLightboxPhotoSession'
 import { useGalleryStore } from '../../store'
 import type { Asset, LightboxCompareSide } from '../../types'
@@ -145,26 +145,25 @@ const isPannable = computed(
 
 const slotId = computed(() => (props.asset ? `compare:${props.side}:${props.asset.id}` : ''))
 
-const hasWebglEntry = computed(() => {
+const hasGpuEntry = computed(() => {
   void session.cacheVersion.value
   return Boolean(
-    props.asset && session.webglAvailable.value && session.hasReadyEntryForAsset(props.asset)
+    props.asset && session.gpuAvailable.value && session.hasReadyEntryForAsset(props.asset)
   )
 })
 
 const useFallbackImg = computed(() => {
   void session.cacheVersion.value
   if (!props.asset || !assetUrl.value) return false
-  return !session.webglAvailable.value || session.hasAssetDecodeFailed(props.asset)
+  return !session.gpuAvailable.value || session.hasAssetDecodeFailed(props.asset)
 })
 
-const isWebglPainted = computed(
-  () =>
-    Boolean(slotId.value) && hasWebglEntry.value && session.paintedSlotIds.value.has(slotId.value)
+const isGpuPainted = computed(
+  () => Boolean(slotId.value) && hasGpuEntry.value && session.paintedSlotIds.value.has(slotId.value)
 )
 
 const originalLoaded = computed(
-  () => isWebglPainted.value || (useFallbackImg.value && fallbackImgLoaded.value)
+  () => isGpuPainted.value || (useFallbackImg.value && fallbackImgLoaded.value)
 )
 
 const imageError = computed(
@@ -607,7 +606,7 @@ function alignViewportForAsset(assetId: number) {
   syncViewportCenter()
 }
 
-// 切换槽位图片时对齐视口位置，并在缩略图、WebGL 原图、降级图或最终错误页任一先就绪时交接首帧。
+// 切换槽位图片时对齐视口位置，并在缩略图、WebGPU 原图、降级图或最终错误页任一先就绪时交接首帧。
 watch(
   () => props.asset?.id,
   async (assetId) => {
@@ -628,7 +627,7 @@ watch(
 
     alignViewportForAsset(assetId)
 
-    if (hasWebglEntry.value) {
+    if (hasGpuEntry.value) {
       session.surface.renderNow()
     }
     if (originalLoaded.value || imageError.value) {
@@ -672,7 +671,7 @@ watch(
   { immediate: true, flush: 'post' }
 )
 
-function getWebglSlot(canvasRect: DOMRect): WebglRenderSlot | null {
+function getGpuSlot(canvasRect: DOMRect): GpuRenderSlot | null {
   const asset = props.asset
   const stage = stageRef.value
   const viewport = viewportRef.value
@@ -715,7 +714,7 @@ onUnmounted(() => {
 })
 
 defineExpose({
-  getWebglSlot,
+  getGpuSlot,
   getFitScale: () => fitScale.value,
   getDisplayScale: () => displayScale.value,
   getScrollPosition,
@@ -739,7 +738,7 @@ defineExpose({
     @dragleave="handleDragLeave"
     @drop="handleDrop"
   >
-    <!-- 底层交互视口位于共享 WebGL2 画布（z-[15]）下方 -->
+    <!-- 底层交互视口位于共享 WebGPU 画布（z-[15]）下方 -->
     <div
       ref="viewportRef"
       class="lightbox-compare-viewport absolute inset-0 z-10 h-full w-full overflow-auto"

@@ -19,6 +19,7 @@
 #include "features/settings/types.hpp"
 #include "ui/floating_window/state.hpp"
 #include "ui/tray_icon/types.hpp"
+#include "utils/graphics/hdr.hpp"
 #include "utils/logger/logger.hpp"
 
 namespace ui::webview_window {
@@ -70,6 +71,52 @@ auto send_window_state_changed_notification(core::AppState& state) -> void {
       state.webview->window.is_maximized ? "true" : "false",
       state.webview->window.is_fullscreen ? "true" : "false");
   core::webview::post_message(state, payload);
+}
+
+// 将当前显示器 HDR 状态变化推送给前端，驱动暗房 WebGPU 渲染器实时调整高光余量。
+auto send_display_hdr_changed_notification(core::AppState& state) -> void {
+  const auto& window = state.webview->window;
+  auto payload = std::format(
+      R"({{"jsonrpc":"2.0","method":"window.displayHdrChanged","params":{{"hdrActive":{},"maxLuminanceNits":{:.3f},"sdrWhiteLevelNits":{:.3f},"hdrHeadroom":{:.4f}}}}})",
+      window.display_hdr_active ? "true" : "false", window.display_max_luminance_nits,
+      window.display_sdr_white_level_nits, window.display_hdr_headroom);
+  core::webview::post_message(state, payload);
+}
+
+// 同步宿主窗口所在显示器的 HDR 描述；跨屏、显示设置变更或重新激活时去重推送。
+auto sync_display_hdr_state(core::AppState& state, bool force_query, bool notify) -> void {
+  auto& window = state.webview->window;
+  auto hwnd = window.webview_hwnd;
+  if (!hwnd) {
+    return;
+  }
+
+  HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  if (!force_query && window.has_display_hdr_snapshot && monitor == window.current_monitor) {
+    return;
+  }
+  window.current_monitor = monitor;
+
+  utils::graphics::hdr::HdrMonitorInfo info{};
+  if (auto query_result = utils::graphics::hdr::query_monitor_hdr_info(hwnd); query_result) {
+    info = query_result.value();
+  }
+
+  const bool changed =
+      !window.has_display_hdr_snapshot || window.display_hdr_active != info.hdr_active ||
+      std::fabs(window.display_hdr_headroom - info.hdr_headroom) > 0.005f ||
+      std::fabs(window.display_max_luminance_nits - info.max_luminance_nits) > 0.5f ||
+      std::fabs(window.display_sdr_white_level_nits - info.sdr_white_level_nits) > 0.5f;
+
+  window.has_display_hdr_snapshot = true;
+  window.display_hdr_active = info.hdr_active;
+  window.display_max_luminance_nits = info.max_luminance_nits;
+  window.display_sdr_white_level_nits = info.sdr_white_level_nits;
+  window.display_hdr_headroom = info.hdr_headroom;
+
+  if (notify && changed && state.webview->is_ready) {
+    send_display_hdr_changed_notification(state);
+  }
 }
 
 // 同步 Win32 最大化状态，避免前端按钮状态滞后。
@@ -596,8 +643,24 @@ auto window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) -> LRESULT {
                      suggested_rect->bottom - suggested_rect->top, SWP_NOZORDER | SWP_NOACTIVATE);
         state->webview->window.x = suggested_rect->left;
         state->webview->window.y = suggested_rect->top;
+        sync_display_hdr_state(*state, false, true);
       }
       return 0;
+    }
+
+    case WM_DISPLAYCHANGE: {
+      if (state) {
+        sync_display_hdr_state(*state, true, true);
+      }
+      break;
+    }
+
+    case WM_ACTIVATE: {
+      if (state && LOWORD(wparam) != WA_INACTIVE) {
+        // 从系统设置切回窗口时重新校验，捕获 Windows「SDR 内容亮度」滑块调节。
+        sync_display_hdr_state(*state, true, true);
+      }
+      break;
     }
 
     case WM_NCHITTEST: {
@@ -631,6 +694,7 @@ auto window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) -> LRESULT {
         int height = HIWORD(lparam);
         state->webview->window.width = width;
         state->webview->window.height = height;
+        sync_display_hdr_state(*state, false, true);
 
         if (state->webview->is_ready) {
           // 调用WebView的resize函数来调整WebView控件大小
@@ -656,6 +720,7 @@ auto window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) -> LRESULT {
         int y = GET_Y_LPARAM(lparam);
         state->webview->window.x = x;
         state->webview->window.y = y;
+        sync_display_hdr_state(*state, false, true);
       }
       break;
     }
@@ -954,6 +1019,8 @@ auto cleanup(core::AppState& state) -> void {
     state.webview->window.is_maximized = false;
     state.webview->window.is_fullscreen = false;
     state.webview->window.has_fullscreen_restore_state = false;
+    state.webview->window.current_monitor = nullptr;
+    state.webview->window.has_display_hdr_snapshot = false;
     Logger().info("WebView window destroyed");
   }
 }

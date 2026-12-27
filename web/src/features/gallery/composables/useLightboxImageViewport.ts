@@ -1295,7 +1295,7 @@ export function useLightboxImageViewport(options: UseLightboxImageViewportOption
         cancelTouchZoomAnimation()
       }
 
-      // flush: 'post' 时新布局已提交，同帧校正适屏原点或裁剪放大滚动范围，与 WebGL 同步重绘对齐。
+      // flush: 'post' 时新布局已提交，同帧校正适屏原点或裁剪放大滚动范围，与 WebGPU 同步重绘对齐。
       if (fitMode.value === 'contain') {
         syncViewportPosition()
         return

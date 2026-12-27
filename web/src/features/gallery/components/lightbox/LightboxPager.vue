@@ -7,7 +7,7 @@ import type { LightboxVerticalGestureAction } from '../../composables/useLightbo
 import { useGalleryStore } from '../../store'
 import { heroAnimating } from '../../composables/useHeroTransition'
 import { computeLightboxFitSize, getLightboxFitImageStyle } from '../../composables/lightboxFit'
-import type { WebglRenderSlot } from '../../composables/lightboxWebglSurface'
+import type { GpuRenderSlot } from '../../composables/lightboxGpuSurface'
 import { useLightboxPhotoSession } from '../../composables/useLightboxPhotoSession'
 import type { Asset } from '../../types'
 import LightboxImage from './LightboxImage.vue'
@@ -18,7 +18,7 @@ interface PanMoveResult {
 }
 
 interface LightboxImageExposed {
-  getCurrentWebglSlot: (canvasRect: DOMRect) => WebglRenderSlot | null
+  getCurrentGpuSlot: (canvasRect: DOMRect) => GpuRenderSlot | null
   showFitMode: () => void
   showActualSize: () => void
   animateTouchZoomAtPoint: (clientX: number, clientY: number) => Promise<void>
@@ -270,23 +270,23 @@ function getSwipePreviewImageStyle(asset: Asset) {
   )
 }
 
-// 只有当 WebGL 画布本帧确实画出了该邻页槽（或该资产已由当前正式槽画在同一位置）时才隐藏缩略图，避免缓存刚命中但画布未绘制时的空白闪烁。
-function isSwipePagePaintedInWebgl(asset: Asset): boolean {
+// 只有当 WebGPU 画布本帧确实画出了该邻页槽（或该资产已由当前正式槽画在同一位置）时才隐藏缩略图，避免缓存刚命中但画布未绘制时的空白闪烁。
+function isSwipePagePaintedInGpu(asset: Asset): boolean {
   const painted = photoSession.paintedSlotIds.value
   if (painted.has(`page:${asset.id}`)) return true
   const sel = photoSession.currentSelection.value
   return Boolean(sel && sel.asset.id === asset.id && painted.has(`current:${sel.visitEpoch}`))
 }
 
-// 收集本帧需要绘制的所有 WebGL 照片槽位：不拦截 heroAnimating，允许 Hero 飞入期间在隐藏画布中提前画好接手帧。
-function collectWebglSlots(): WebglRenderSlot[] {
-  if (!photoSession.webglAvailable.value) return []
+// 收集本帧需要绘制的所有 WebGPU 照片槽位：不拦截 heroAnimating，允许 Hero 飞入期间在隐藏画布中提前画好接手帧。
+function collectGpuSlots(): GpuRenderSlot[] {
+  if (!photoSession.gpuAvailable.value) return []
   const canvas = photoSession.surface.getCanvas()
   if (!canvas) return []
   const canvasRect = canvas.getBoundingClientRect()
   if (canvasRect.width <= 0 || canvasRect.height <= 0) return []
 
-  const slots: WebglRenderSlot[] = []
+  const slots: GpuRenderSlot[] = []
   const pageWidth = Math.max(width.value, 1)
   const pageHeight = Math.max(height.value, 1)
 
@@ -295,7 +295,7 @@ function collectWebglSlots(): WebglRenderSlot[] {
     swipePhase.value !== 'idle' || swipeOffset.value !== 0 || currentViewportOffset.value !== 0
 
   const currentSlot = !isVideo.value
-    ? (imageRef.value?.getCurrentWebglSlot(canvasRect) ?? null)
+    ? (imageRef.value?.getCurrentGpuSlot(canvasRect) ?? null)
     : null
   const currentDrawnAssetId = currentSlot
     ? (photoSession.currentSelection.value?.asset.id ?? null)
@@ -341,7 +341,7 @@ function collectWebglSlots(): WebglRenderSlot[] {
   return slots
 }
 
-// 视口尺寸变化时在同帧 DOM 更新后立即同步重绘 WebGL，避免画布 CSS 尺寸已变而绘图缓冲滞后一帧导致拉伸形变。
+// 视口尺寸变化时在同帧 DOM 更新后立即同步重绘 WebGPU，避免画布 CSS 尺寸已变而绘图缓冲滞后一帧导致拉伸形变。
 watch(
   [width, height],
   ([w, h]) => {
@@ -379,7 +379,7 @@ watch(
 )
 
 onMounted(() => {
-  photoSession.surface.setSlotProvider(collectWebglSlots)
+  photoSession.surface.setSlotProvider(collectGpuSlots)
   photoSession.requestRender()
 })
 
@@ -416,7 +416,7 @@ defineExpose({
     @pointerup.capture="handleSwipePointerUp"
     @pointercancel.capture="handleSwipePointerCancel"
   >
-    <!-- 相邻页托底：保持缩略图挂载，仅当 WebGL 本帧确实已画出该页槽时才隐藏，杜绝缓存命中与首帧绘制之间的闪烁。 -->
+    <!-- 相邻页托底：保持缩略图挂载，仅当 WebGPU 本帧确实已画出该页槽时才隐藏，杜绝缓存命中与首帧绘制之间的闪烁。 -->
     <div
       v-for="page in swipePreviewPages"
       :key="page.asset.id"
@@ -429,7 +429,7 @@ defineExpose({
         class="max-w-none shrink-0 select-none"
         :style="[
           getSwipePreviewImageStyle(page.asset),
-          isSwipePagePaintedInWebgl(page.asset) ? { visibility: 'hidden' } : undefined,
+          isSwipePagePaintedInGpu(page.asset) ? { visibility: 'hidden' } : undefined,
         ]"
         draggable="false"
       />
