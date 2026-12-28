@@ -90,15 +90,15 @@ function record(event: KeyboardEvent) {
 </script>
 
 <template>
-  <div class="px-3 py-2.5">
+  <div class="px-3 py-1.5">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <span class="text-sm">{{ label }}</span>
+      <span class="text-sm text-foreground">{{ label }}</span>
       <div class="ml-auto flex flex-wrap items-center justify-end gap-1.5">
         <Button
           v-if="overrides[action]"
           variant="ghost"
           size="icon-xs"
-          class="text-muted-foreground"
+          class="text-muted-foreground hover:text-foreground"
           :title="t('gallery.input.reset')"
           :aria-label="t('gallery.input.resetOne', { action: label })"
           @click="save(shortcuts[action].keys)"
@@ -110,13 +110,15 @@ function record(event: KeyboardEvent) {
           v-for="(_, i) in Math.min(keys.length + 1, 2)"
           :key="i"
           type="button"
-          class="inline-flex h-7 min-w-8 items-center justify-center rounded-md border px-2 text-xs font-medium transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          class="inline-flex h-7 min-w-10 items-center justify-center rounded-md px-2.5 text-xs font-medium shadow-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           :class="
             recording === i
-              ? 'border-primary text-primary'
+              ? 'bg-background text-primary ring-1 ring-primary dark:bg-popover'
               : keys[i]
-                ? 'bg-background shadow-xs'
-                : 'border-dashed text-muted-foreground'
+                ? 'bg-background text-foreground hover:bg-background/80 dark:bg-popover dark:hover:bg-popover/80'
+                : keys.length
+                  ? 'bg-transparent text-muted-foreground/70 hover:bg-background/80 hover:text-foreground dark:hover:bg-popover/70'
+                  : 'bg-background/70 text-muted-foreground hover:bg-background hover:text-foreground dark:bg-popover/60 dark:hover:bg-popover'
           "
           :aria-label="
             t('gallery.input.record', {
@@ -136,6 +138,6 @@ function record(event: KeyboardEvent) {
         </button>
       </div>
     </div>
-    <p v-if="error" role="alert" class="mt-1 text-sm text-destructive">{{ error }}</p>
+    <p v-if="error" role="alert" class="mt-1 text-xs text-destructive">{{ error }}</p>
   </div>
 </template>

@@ -35,9 +35,12 @@ const store = useGalleryStore()
 const settingsStore = useSettingsStore()
 const activeTab = ref<PreferencesTab>('view')
 
-// 亮色下弹窗底为纯白，surface-top（纯白）与底完全重合导致卡片消失；
-// 这里改用 muted 下沉层 + 细描边表达卡片层级，暗色仍沿用 surface-top 的 10% 白色叠加。
-const cardClass = 'bg-muted/20 border-border/60 dark:bg-surface-top dark:border-transparent'
+// 弹窗亮色底为纯白（--popover），用 --muted/65 拉出无边框无阴影浅灰卡片层级；
+// 暗色沿用全站 --surface-top（10% 白色叠加）。
+const cardClass =
+  'rounded-md border-0 bg-muted/65 px-4 py-3.5 shadow-none dark:bg-surface-top [&_[data-slot=item-description]]:text-xs'
+const selectTriggerClass =
+  'w-36 border-0 bg-background shadow-none hover:bg-background/80 dark:bg-popover dark:hover:bg-popover/80'
 
 const isInfinityNikkiEnabled = computed(
   () => settingsStore.appSettings.extensions.infinityNikki.enable
@@ -118,7 +121,7 @@ watch(
 <template>
   <Dialog :open="open" @update:open="emit('update:open', $event)">
     <DialogContent
-      class="flex gap-0 overflow-hidden p-0"
+      class="flex gap-0 overflow-hidden border-0 p-0"
       :class="
         store.isCompactWindow
           ? 'h-full max-h-none max-w-none flex-col rounded-none'
@@ -131,16 +134,16 @@ watch(
       }}</DialogDescription>
 
       <nav
-        class="shrink-0 border-border/40 bg-muted/15"
+        class="shrink-0 bg-panel"
         :class="
           store.isCompactWindow
-            ? 'flex w-full items-center gap-1 overflow-x-auto border-b p-2 pr-12'
-            : 'w-56 space-y-1.5 border-r p-5 pt-7'
+            ? 'flex w-full items-center gap-1 overflow-x-auto p-2 pr-12'
+            : 'w-52 space-y-1 p-4 pt-6'
         "
       >
         <div
-          class="text-xs font-medium tracking-wider text-muted-foreground/70 uppercase"
-          :class="store.isCompactWindow ? 'sr-only' : 'px-3 pb-2.5'"
+          class="text-sm font-medium text-sidebar-foreground"
+          :class="store.isCompactWindow ? 'sr-only' : 'px-3 pb-3'"
         >
           {{ t('gallery.preferences.title') }}
         </div>
@@ -152,8 +155,8 @@ watch(
           :class="[
             store.isCompactWindow ? 'w-auto shrink-0 whitespace-nowrap' : 'w-full',
             activeTab === tab.id
-              ? 'bg-accent text-accent-foreground'
-              : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+              ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+              : 'text-sidebar-foreground hover:bg-sidebar-hover hover:text-sidebar-accent-foreground',
           ]"
           :aria-pressed="activeTab === tab.id"
           @click="activeTab = tab.id"
@@ -166,20 +169,20 @@ watch(
       <ScrollArea :key="activeTab" class="min-h-0 min-w-0 flex-1">
         <div
           class="flex min-h-full flex-col"
-          :class="store.isCompactWindow ? 'p-4 pt-5' : 'p-8 pt-7'"
+          :class="store.isCompactWindow ? 'p-4 pt-5' : 'px-7 py-6'"
         >
           <div v-if="activeTab === 'view'" class="space-y-6">
             <div>
-              <h3 class="text-base font-medium text-foreground">
+              <h3 class="text-base font-semibold text-foreground">
                 {{ t('gallery.preferences.view.title') }}
               </h3>
-              <p class="mt-1 text-sm text-muted-foreground">
+              <p class="mt-1 text-xs text-muted-foreground">
                 {{ t('gallery.preferences.view.description') }}
               </p>
             </div>
 
-            <div class="space-y-3">
-              <h4 class="text-sm font-medium text-foreground">
+            <div class="space-y-2">
+              <h4 class="text-xs font-medium text-muted-foreground">
                 {{ t('gallery.preferences.view.layout.title') }}
               </h4>
               <Item variant="default" size="sm" :class="cardClass">
@@ -210,8 +213,8 @@ watch(
               </Item>
             </div>
 
-            <div class="space-y-3">
-              <h4 class="text-sm font-medium text-foreground">
+            <div class="space-y-2">
+              <h4 class="text-xs font-medium text-muted-foreground">
                 {{ t('gallery.preferences.view.image.title') }}
               </h4>
               <Item variant="default" size="sm" :class="cardClass">
@@ -242,8 +245,8 @@ watch(
               </Item>
             </div>
 
-            <div class="space-y-3">
-              <h4 class="text-sm font-medium text-foreground">
+            <div class="space-y-2">
+              <h4 class="text-xs font-medium text-muted-foreground">
                 {{ t('gallery.preferences.view.markers.title') }}
               </h4>
               <div class="space-y-2">
@@ -292,14 +295,18 @@ watch(
             </div>
           </div>
 
-          <GalleryInputPreferences v-else-if="activeTab === 'input'" :card-class="cardClass" />
+          <GalleryInputPreferences
+            v-else-if="activeTab === 'input'"
+            :card-class="cardClass"
+            :select-trigger-class="selectTriggerClass"
+          />
 
           <div v-else-if="activeTab === 'deletion'" class="space-y-6">
             <div>
-              <h3 class="text-base font-medium text-foreground">
+              <h3 class="text-base font-semibold text-foreground">
                 {{ t('gallery.preferences.deletion.title') }}
               </h3>
-              <p class="mt-1 text-sm text-muted-foreground">
+              <p class="mt-1 text-xs text-muted-foreground">
                 {{ t('gallery.preferences.deletion.description') }}
               </p>
             </div>
@@ -316,7 +323,7 @@ watch(
                 </ItemContent>
                 <ItemActions>
                   <Select v-model="deleteMode">
-                    <SelectTrigger class="w-36">
+                    <SelectTrigger :class="selectTriggerClass">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -352,7 +359,7 @@ watch(
             </div>
 
             <p
-              class="rounded-md border border-border/40 bg-muted/30 px-3.5 py-3 text-xs text-muted-foreground"
+              class="rounded-md bg-muted/45 px-4 py-3 text-xs text-muted-foreground dark:bg-muted/60"
             >
               {{ t('gallery.preferences.deletion.permanentNotice') }}
             </p>

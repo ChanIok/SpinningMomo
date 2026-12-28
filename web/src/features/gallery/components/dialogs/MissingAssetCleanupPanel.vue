@@ -131,16 +131,16 @@ onMounted(load)
   <div class="flex min-h-0 flex-1 flex-col gap-5">
     <!-- 1. 顶部标题与说明 -->
     <div>
-      <h3 class="text-base font-medium text-foreground">
+      <h3 class="text-base font-semibold text-foreground">
         {{ t('gallery.preferences.maintenance.title') }}
       </h3>
-      <p class="mt-1 text-sm text-muted-foreground">
+      <p class="mt-1 text-xs text-muted-foreground">
         {{ t('gallery.preferences.maintenance.description') }}
       </p>
     </div>
 
     <!-- 2. 数据维护概览卡片（包含统计摘要、预计释放缓存与全部清理按钮） -->
-    <div class="space-y-3 rounded-md border border-border/60 bg-muted/30 p-3.5">
+    <div class="space-y-3 rounded-md bg-muted/65 p-4 shadow-none dark:bg-surface-top">
       <div class="flex items-start justify-between gap-4">
         <div class="min-w-0 space-y-0.5">
           <p class="text-sm font-medium text-foreground">
@@ -172,7 +172,9 @@ onMounted(load)
       </div>
 
       <!-- 规则与风险说明微型提示块 -->
-      <p class="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+      <p
+        class="rounded-md bg-background/80 px-3 py-2 text-xs text-muted-foreground dark:bg-popover/70"
+      >
         {{ t('gallery.preferences.maintenance.retentionNotice') }}
       </p>
     </div>
@@ -192,13 +194,16 @@ onMounted(load)
     </div>
 
     <!-- 4. 失效文件分组列表（包含按文件夹折叠与单项复制/清除操作） -->
-    <ScrollArea v-else class="min-h-0 flex-1 rounded-lg border border-border/50">
+    <ScrollArea
+      v-else
+      class="min-h-0 flex-1 rounded-md bg-muted/65 shadow-none dark:bg-surface-top"
+    >
       <div class="space-y-1 p-2">
         <section v-for="group in groups" :key="group.path" class="overflow-hidden rounded-md">
           <!-- 文件夹标题栏（可点击展开/收起） -->
           <button
             type="button"
-            class="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left hover:bg-muted/60"
+            class="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-sidebar-hover"
             @click="toggleFolder(group.path)"
           >
             <ChevronDown v-if="isExpanded(group.path)" class="h-4 w-4 shrink-0" />
@@ -213,11 +218,11 @@ onMounted(load)
           </button>
 
           <!-- 文件夹内的失效单项文件 -->
-          <div v-if="isExpanded(group.path)" class="ml-4 border-l pl-2">
+          <div v-if="isExpanded(group.path)" class="ml-6 space-y-0.5 pl-1">
             <div
               v-for="item in group.items"
               :key="item.id"
-              class="group flex items-center gap-2 rounded-md px-2 py-2 hover:bg-muted/45"
+              class="group flex items-center gap-2 rounded-md px-2.5 py-2 transition-colors hover:bg-background/75 dark:hover:bg-popover/60"
             >
               <div class="min-w-0 flex-1">
                 <p

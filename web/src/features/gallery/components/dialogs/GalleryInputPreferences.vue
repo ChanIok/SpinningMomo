@@ -16,7 +16,10 @@ import { wheelModes } from '../../input/wheel'
 import { useGalleryStore } from '../../store'
 import GalleryShortcutRecorder from '../shortcuts/GalleryShortcutRecorder.vue'
 
-defineProps<{ cardClass: string }>()
+defineProps<{
+  cardClass: string
+  selectTriggerClass: string
+}>()
 const { t } = useI18n()
 const store = useGalleryStore()
 const input = computed(() => store.gallerySettings.input)
@@ -32,7 +35,9 @@ const groups = [...new Set(editableActions.map((action) => shortcuts[action].gro
 <template>
   <div class="space-y-6">
     <div class="space-y-3">
-      <h3 class="text-base font-medium">{{ t('gallery.preferences.tabs.input') }}</h3>
+      <h3 class="text-base font-semibold text-foreground">
+        {{ t('gallery.preferences.tabs.input') }}
+      </h3>
       <Item variant="default" size="sm" :class="cardClass">
         <ItemContent class="min-w-48">
           <ItemTitle>
@@ -44,7 +49,7 @@ const groups = [...new Set(editableActions.map((action) => shortcuts[action].gro
         </ItemContent>
         <ItemActions>
           <Select v-model="input.wheelMode">
-            <SelectTrigger id="gallery-wheel" class="w-36">
+            <SelectTrigger id="gallery-wheel" :class="selectTriggerClass">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -56,27 +61,34 @@ const groups = [...new Set(editableActions.map((action) => shortcuts[action].gro
         </ItemActions>
       </Item>
     </div>
-    <div>
-      <div class="flex items-center justify-between gap-2">
-        <h3 class="text-base font-medium">{{ t('gallery.input.keyboard') }}</h3>
-        <Button
-          variant="ghost"
-          size="sm"
-          :disabled="!Object.keys(input.shortcuts).length"
-          @click="input.shortcuts = {}"
-        >
-          {{ t('gallery.input.resetAll') }}
-        </Button>
+
+    <div class="space-y-4">
+      <div>
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-base font-semibold text-foreground">{{ t('gallery.input.keyboard') }}</h3>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="text-xs text-muted-foreground hover:text-foreground"
+            :disabled="!Object.keys(input.shortcuts).length"
+            @click="input.shortcuts = {}"
+          >
+            {{ t('gallery.input.resetAll') }}
+          </Button>
+        </div>
+        <p class="mt-1 text-xs text-muted-foreground">
+          {{ guide[0] }}<Kbd>Backspace</Kbd>{{ guide[1] }}
+        </p>
       </div>
-      <p class="mt-1 text-sm text-muted-foreground">
-        {{ guide[0] }}<Kbd>Backspace</Kbd>{{ guide[1] }}
-      </p>
+
+      <section v-for="{ group, actions } in groups" :key="group" class="space-y-2">
+        <h4 class="text-xs font-medium text-muted-foreground">
+          {{ t('gallery.input.groups.' + group) }}
+        </h4>
+        <div class="rounded-md bg-muted/65 p-1.5 shadow-none dark:bg-surface-top">
+          <GalleryShortcutRecorder v-for="action in actions" :key="action" :action="action" />
+        </div>
+      </section>
     </div>
-    <section v-for="{ group, actions } in groups" :key="group" class="space-y-2">
-      <h4 class="text-sm font-medium">{{ t('gallery.input.groups.' + group) }}</h4>
-      <div class="divide-y divide-border/60 rounded-md border" :class="cardClass">
-        <GalleryShortcutRecorder v-for="action in actions" :key="action" :action="action" />
-      </div>
-    </section>
   </div>
 </template>
