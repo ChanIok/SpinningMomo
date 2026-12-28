@@ -33,6 +33,7 @@
   "devDependencies": {
     "@types/node": "^26.0.1",
     "@types/qrcode": "^1.5.5",
+    "@typescript/lib-dom": "npm:@types/web@^0.0.369",
     "@vitejs/plugin-vue": "^6.0.7",
     "@vue/tsconfig": "^0.9.1",
     "esbuild": "^0.28.2",

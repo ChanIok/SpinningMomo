@@ -1,5 +1,3 @@
-/// <reference lib="webworker" />
-
 interface GenerateOriginalPreviewMessage {
   type: 'generate'
   id: number

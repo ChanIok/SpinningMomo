@@ -1,5 +1,3 @@
-/// <reference lib="webworker" />
-
 import { parseUltraHdrJpeg, type GainMapMetadata } from './ultraHdrParser'
 
 interface DecodeFitMessage {
