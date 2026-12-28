@@ -1,9 +1,11 @@
 #include "features/recording/video.hpp"
 
 #include "vendor/std.hpp"
+
 #include "vendor/windows/codecapi.hpp"
 #include "vendor/windows/d3d11_4.hpp"
 #include "vendor/windows/dxgi1_2.hpp"
+#include "vendor/windows/mfapi.hpp"
 #include "vendor/windows/mferror.hpp"
 #include "vendor/windows/strmif.hpp"
 #include "vendor/windows/winrt/windows_foundation.hpp"
@@ -18,6 +20,7 @@
 #include "utils/graphics/capture_region.hpp"
 #include "utils/graphics/d3d.hpp"
 #include "utils/logger/logger.hpp"
+#include "utils/media/nvenc.hpp"
 #include "utils/media/video_convert.hpp"
 #include "utils/string/string.hpp"
 
@@ -35,11 +38,18 @@ constexpr int k_capture_pool_size = 2;
     if (FAILED(hr_)) return std::unexpected(utils::media::mft::hr_error(#call, hr_)); \
   } while (false)
 
-// 视频线程内部信号与纹理槽位状态追踪
+struct EncoderEvent {
+  MediaEventType type;
+  HRESULT status;
+  Clock::time_point callback_at;
+};
+
+// 视频线程内部信号与 MFT 纹理槽位状态追踪；frame_event 供原生 NVENC 路径做 Win32 事件唤醒
 struct Signals {
   std::mutex mutex;
   std::condition_variable changed;
-  std::deque<std::pair<MediaEventType, HRESULT>> events;
+  wil::unique_event_nothrow frame_event;
+  std::deque<EncoderEvent> events;
   std::uint64_t returned = 0;
   double max_hold_ms = 0;
   bool frame_pending = false;
@@ -52,7 +62,7 @@ struct Signals {
   std::atomic<bool> closing{false};
 };
 
-// 归还已借出的编码输入纹理槽位并统计租借时长
+// 归还已借出的 MFT 编码输入纹理槽位并统计租借时长
 auto return_slot(const std::shared_ptr<Signals>& signals, UINT slot, std::uint64_t frame) -> void {
   std::lock_guard lock(signals->mutex);
 
@@ -105,6 +115,7 @@ class EncoderEvents final
   STDMETHODIMP GetParameters(DWORD*, DWORD*) override { return E_NOTIMPL; }
 
   STDMETHODIMP Invoke(IMFAsyncResult* result) override {
+    const auto callback_at = Clock::now();
     wil::com_ptr<IMFMediaEvent> item;
     HRESULT hr = generator_->EndGetEvent(result, item.put());
 
@@ -128,7 +139,7 @@ class EncoderEvents final
     // 将收到的 MFT 事件入队并通知视频线程
     {
       std::lock_guard lock(signals_->mutex);
-      signals_->events.emplace_back(type, status);
+      signals_->events.push_back({type, status, callback_at});
     }
     signals_->changed.notify_one();
 
@@ -137,7 +148,7 @@ class EncoderEvents final
       hr = generator_->BeginGetEvent(this, nullptr);
       if (FAILED(hr) && !signals_->closing.load()) {
         std::lock_guard lock(signals_->mutex);
-        signals_->events.emplace_back(MEError, hr);
+        signals_->events.push_back({MEError, hr, callback_at});
         signals_->changed.notify_one();
       }
     }
@@ -205,14 +216,14 @@ auto video_type(const RecordingConfig& config, bool compressed)
     if (config.enable_hdr) {
       const MT_CUSTOM_VIDEO_PRIMARIES primaries{0.6800f, 0.3200f, 0.2650f, 0.6900f,
                                                 0.1500f, 0.0600f, 0.3127f, 0.3290f};
-      const auto peak = std::clamp<UINT>(config.hdr_target_peak_nits, 203, 10000);
+      const auto peak = resolve_hdr_peak_nits(config.hdr_target_peak_nits);
 
       MF_TRY(type->SetBlob(MF_MT_CUSTOM_VIDEO_PRIMARIES, reinterpret_cast<const BYTE*>(&primaries),
                            sizeof(primaries)));
       MF_TRY(type->SetUINT32(MF_MT_MAX_MASTERING_LUMINANCE, peak));
       MF_TRY(type->SetUINT32(MF_MT_MIN_MASTERING_LUMINANCE, 0));
       MF_TRY(type->SetUINT32(MF_MT_MAX_LUMINANCE_LEVEL, peak));
-      MF_TRY(type->SetUINT32(MF_MT_MAX_FRAME_AVERAGE_LUMINANCE_LEVEL, peak / 2));
+      MF_TRY(type->SetUINT32(MF_MT_MAX_FRAME_AVERAGE_LUMINANCE_LEVEL, peak));
     }
   } else {
     // 未压缩输入格式：计算图像步长与总字节大小
@@ -227,25 +238,103 @@ auto video_type(const RecordingConfig& config, bool compressed)
   return type;
 }
 
-// 封装已创建并配置完成的视频编码器
-struct Encoder {
+// MFT 后端独占资源与许可状态
+struct MftBackend {
   wil::com_ptr<IMFTransform> transform;
   wil::com_ptr<IMFMediaType> input;
   wil::com_ptr<IMFDXGIDeviceManager> manager;
+  wil::com_ptr<IMFMediaEventGenerator> generator;
+  Microsoft::WRL::ComPtr<EncoderEvents> listener;
+  wil::com_ptr<ID3D11Texture2D> staging;
   bool gpu = false;
+  UINT credits = 0;
   std::string name;
 };
 
-// 创建并初始化硬件或软件视频编码器 MFT：枚举适配器 → 配置低延迟与码率控制 → 绑定媒体类型
-auto create_encoder(const RecordingConfig& config, ID3D11Device* device, const LUID& luid, bool gpu)
-    -> std::expected<Encoder, std::string> {
+// 原生异步 NVENC 后端独占资源与输出媒体类型
+struct NvencBackend {
+  utils::media::nvenc::Session session;
+  wil::com_ptr<IMFMediaType> output_type;
+};
+
+using VideoBackend = std::variant<MftBackend, NvencBackend>;
+
+// 将录制配置映射为底层 NVENC 编码配置
+auto to_nvenc_config(const RecordingConfig& config) -> utils::media::nvenc::EncodeConfig {
+  utils::media::nvenc::EncodeConfig out;
+  out.codec = config.codec == VideoCodec::H265 ? utils::media::nvenc::Codec::H265
+                                               : utils::media::nvenc::Codec::H264;
+  out.width = config.width;
+  out.height = config.height;
+  out.fps = config.fps;
+  out.enable_hdr = config.enable_hdr;
+  out.bitrate = config.bitrate;
+  out.quality = config.quality;
+  out.qp = config.qp;
+
+  switch (config.rate_control) {
+    case RateControlMode::CBR:
+      out.rate_control = utils::media::nvenc::RateControl::CBR;
+      break;
+    case RateControlMode::VBR:
+      out.rate_control = utils::media::nvenc::RateControl::VBR;
+      break;
+    case RateControlMode::ManualQP:
+      out.rate_control = utils::media::nvenc::RateControl::ConstQP;
+      break;
+  }
+  return out;
+}
+
+// 尝试初始化原生异步 NVENC 后端，并在同一阶段准备好带参数集的压缩 IMFMediaType
+auto try_create_nvenc_backend(
+    const RecordingConfig& config, ID3D11Device* device, const DXGI_ADAPTER_DESC& adapter_desc,
+    const std::array<utils::media::video_convert::ConversionTarget, k_video_pool_size>& textures)
+    -> std::expected<NvencBackend, utils::media::nvenc::OpenError> {
+  std::array<ID3D11Texture2D*, k_video_pool_size> raw_textures{};
+  for (std::size_t i = 0; i < k_video_pool_size; ++i) {
+    raw_textures[i] = textures[i].texture.get();
+  }
+
+  auto opened = utils::media::nvenc::open(device, adapter_desc, to_nvenc_config(config),
+                                          std::span<ID3D11Texture2D* const>(raw_textures));
+  if (!opened) {
+    return std::unexpected(std::move(opened.error()));
+  }
+
+  auto media_type = video_type(config, true);
+  if (!media_type) {
+    return std::unexpected(utils::media::nvenc::OpenError{
+        utils::media::nvenc::OpenFailureKind::Failed, media_type.error()});
+  }
+
+  const auto& seq = opened->sequence_header;
+  const HRESULT hr =
+      (*media_type)
+          ->SetBlob(MF_MT_MPEG_SEQUENCE_HEADER, seq.data(), static_cast<UINT32>(seq.size()));
+  if (FAILED(hr)) {
+    return std::unexpected(utils::media::nvenc::OpenError{
+        utils::media::nvenc::OpenFailureKind::Failed,
+        utils::media::mft::hr_error("Set MF_MT_MPEG_SEQUENCE_HEADER", hr)});
+  }
+
+  NvencBackend backend;
+  backend.session = std::move(*opened);
+  backend.output_type = std::move(*media_type);
+  return backend;
+}
+
+// 创建并初始化硬件或软件视频编码器 MFT：枚举适配器 → 配置码率控制与零 B 帧 → 绑定媒体类型
+auto create_mft_backend(const RecordingConfig& config, ID3D11Device* device, const LUID& luid,
+                        bool gpu) -> std::expected<MftBackend, std::string> {
   // 检查 GOP 溢出
   if (config.fps > std::numeric_limits<ULONG>::max() / 2) {
     return std::unexpected("Recording FPS overflows the two-second GOP size");
   }
 
-  Encoder result;
+  MftBackend result;
   result.gpu = gpu;
+  result.credits = gpu ? 0 : 1;
 
   // 指定输入与输出注册类型信息
   const MFT_REGISTER_TYPE_INFO in{MFMediaType_Video,
@@ -378,6 +467,52 @@ auto create_encoder(const RecordingConfig& config, ID3D11Device* device, const L
   return result;
 }
 
+// 按 EncoderMode 选定最终后端：CPU 不触碰 NVENC；GPU/Auto 在支持的 NVIDIA 设备上优先原生 NVENC
+auto create_video_backend(
+    const RecordingConfig& config, ID3D11Device* device, const DXGI_ADAPTER_DESC& adapter_desc,
+    const std::array<utils::media::video_convert::ConversionTarget, k_video_pool_size>& textures)
+    -> std::expected<VideoBackend, std::string> {
+  if (config.encoder_mode == EncoderMode::CPU) {
+    auto sw = create_mft_backend(config, device, adapter_desc.AdapterLuid, false);
+    if (!sw) {
+      return std::unexpected(sw.error());
+    }
+    return VideoBackend(std::move(*sw));
+  }
+
+  auto nv = try_create_nvenc_backend(config, device, adapter_desc, textures);
+  if (nv) {
+    return VideoBackend(std::move(*nv));
+  }
+
+  if (nv.error().kind == utils::media::nvenc::OpenFailureKind::Unsupported) {
+    Logger().info("Recording NVENC skipped (unsupported): {}; falling back to hardware MFT",
+                  nv.error().message);
+  } else {
+    Logger().warn("Recording NVENC unavailable (init failed): {}; falling back to hardware MFT",
+                  nv.error().message);
+  }
+
+  auto hw_mft = create_mft_backend(config, device, adapter_desc.AdapterLuid, true);
+  if (hw_mft) {
+    return VideoBackend(std::move(*hw_mft));
+  }
+
+  // GPU 模式绝不静默降级 CPU；仅 Auto 模式下的 H.264 SDR 允许按原策略转软件编码
+  if (config.encoder_mode == EncoderMode::Auto && config.codec == VideoCodec::H264 &&
+      !config.enable_hdr) {
+    Logger().warn("Recording Auto: hardware unavailable ({}), selecting software H.264",
+                  hw_mft.error());
+    auto sw = create_mft_backend(config, device, adapter_desc.AdapterLuid, false);
+    if (!sw) {
+      return std::unexpected(sw.error());
+    }
+    return VideoBackend(std::move(*sw));
+  }
+
+  return std::unexpected(hw_mft.error());
+}
+
 }  // namespace
 
 // 计算捕获范围与裁剪计划：根据窗口客户区或全窗口确定偶数对齐的输出尺寸
@@ -417,12 +552,20 @@ auto resolve_capture_plan(HWND window, bool client_area, int width, int height)
   return plan;
 }
 
-// 视频工作线程主循环：创建 D3D11 设备 → 协商硬件/软件 MFT → 启动 WGC 捕获 → 帧转换与编码输出 →
-// 排空收尾
+// 视频工作线程主循环：创建 D3D11 设备 → 启动 WGC 捕获 → 初始化转换器与编码后端 → 节拍编码与排空收尾
 auto run(core::AppState& app_state) -> std::expected<void, std::string> {
   auto& session = *app_state.recording->session;
   const auto& config = session.config;
   auto signals = std::make_shared<Signals>();
+  MF_TRY(signals->frame_event.create(wil::EventOptions::None));
+
+  // 提升视频协调线程优先级，减轻游戏 CPU 满载导致的节拍与提交抖动；不提升整个进程。
+  if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)) {
+    Logger().warn("Recording video: failed to set realtime thread priority, error={}",
+                  GetLastError());
+  } else {
+    Logger().debug("Recording video: realtime thread priority enabled");
+  }
 
   // 创建无头 Direct3D 11 设备并启用多线程安全保护
   auto d3d =
@@ -472,9 +615,12 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
   auto captured = utils::graphics::capture::create_capture_session_with_frame_notification(
       session.target_window, *winrt_device, size->first, size->second,
       [signals] {
-        std::lock_guard lock(signals->mutex);
-        signals->frame_pending = true;
+        {
+          std::lock_guard lock(signals->mutex);
+          signals->frame_pending = true;
+        }
         signals->changed.notify_one();
+        signals->frame_event.SetEvent();
       },
       k_capture_pool_size, options);
   if (!captured) {
@@ -495,6 +641,7 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
 
   wil::com_ptr<ID3D11Texture2D> latest;
   LONGLONG last_capture_qpc = 0;
+  std::uint64_t latest_updates = 0;
 
   // 最多取一池画面，只复制最新一张；WGC 帧不进入编码输入队列。
   auto consume = [&]() -> std::expected<bool, std::string> {
@@ -568,6 +715,7 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
     }
 
     last_capture_qpc = newest.SystemRelativeTime().count();
+    ++latest_updates;
     return true;
   };
 
@@ -603,7 +751,7 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
     return std::unexpected(conversion.error());
   }
 
-  // 预先分配固定 4 槽位有界目标纹理池
+  // 预先分配固定 4 槽位有界目标纹理池（声明先于后端，确保析构时后端先释放再销毁纹理）
   std::array<utils::media::video_convert::ConversionTarget, k_video_pool_size> textures;
   for (auto& target : textures) {
     auto created = utils::media::video_convert::create_target(*conversion);
@@ -613,86 +761,100 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
     target = std::move(*created);
   }
 
-  // 创建视频编码器（Auto 模式在硬件失败时可平滑降级至 CPU 软件 H.264）
-  auto created = create_encoder(config, device.get(), desc.AdapterLuid,
-                                config.encoder_mode != EncoderMode::CPU);
-  if (!created && config.encoder_mode == EncoderMode::Auto && config.codec == VideoCodec::H264 &&
-      !config.enable_hdr) {
-    Logger().warn("Recording Auto: hardware unavailable ({}), selecting software H.264",
-                  created.error());
-    created = create_encoder(config, device.get(), desc.AdapterLuid, false);
+  // 创建最终编码后端（支持时优先原生异步 NVENC，其余走原有 MFT）
+  auto created_backend = create_video_backend(config, device.get(), desc, textures);
+  if (!created_backend) {
+    return std::unexpected(created_backend.error());
   }
-  if (!created) {
-    return std::unexpected(created.error());
-  }
-
-  auto encoder = std::move(*created);
-  wil::com_ptr<IMFMediaEventGenerator> generator;
-  Microsoft::WRL::ComPtr<EncoderEvents> listener;
+  auto backend = std::move(*created_backend);
 
   auto shutdown = wil::scope_exit([&] {
     signals->closing.store(true);
-    if (encoder.transform) {
-      MFShutdownObject(encoder.transform.get());
+    if (auto* mft = std::get_if<MftBackend>(&backend)) {
+      if (mft->transform) {
+        MFShutdownObject(mft->transform.get());
+      }
+      mft->transform.reset();
+      mft->generator.reset();
+      mft->listener.Reset();
+    } else if (auto* nv = std::get_if<NvencBackend>(&backend)) {
+      utils::media::nvenc::destroy(nv->session);
     }
-    encoder.transform.reset();
-    generator.reset();
-    listener.Reset();
   });
 
-  // 硬件异步 MFT 监听事件并跟踪输入信用额度（credits）
-  UINT credits = encoder.gpu ? 0 : 1;
-  if (encoder.gpu) {
-    MF_TRY(encoder.transform->QueryInterface(IID_PPV_ARGS(generator.put())));
-    listener = Microsoft::WRL::Make<EncoderEvents>(signals, generator.get());
-    if (!listener) {
-      return std::unexpected("Cannot allocate MFT event callback");
+  // 后端初始化阶段：MFT 启动流并等待首份许可；NVENC 已完成注册即可直接就绪
+  if (auto* mft = std::get_if<MftBackend>(&backend)) {
+    if (mft->gpu) {
+      MF_TRY(mft->transform->QueryInterface(IID_PPV_ARGS(mft->generator.put())));
+      mft->listener = Microsoft::WRL::Make<EncoderEvents>(signals, mft->generator.get());
+      if (!mft->listener) {
+        return std::unexpected("Cannot allocate MFT event callback");
+      }
+      MF_TRY(mft->generator->BeginGetEvent(mft->listener.Get(), nullptr));
     }
-    MF_TRY(generator->BeginGetEvent(listener.Get(), nullptr));
+
+    MF_TRY(mft->transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
+    MF_TRY(mft->transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
+
+    // 等待硬件 MFT 请求首个输入额度（超时 5 秒）
+    const auto first_credit_deadline = Clock::now() + std::chrono::seconds(5);
+    while (!mft->credits && !session.failed.load()) {
+      if (session.stop_qpc_100ns.load() >= 0) {
+        return std::unexpected("Recording startup cancelled");
+      }
+
+      std::unique_lock lock(signals->mutex);
+      signals->changed.wait_for(lock, std::chrono::milliseconds(10));
+
+      while (!signals->events.empty()) {
+        const auto event = signals->events.front();
+        signals->events.pop_front();
+
+        if (FAILED(event.status)) {
+          return std::unexpected(
+              utils::media::mft::hr_error("Initial video MFT event", event.status));
+        }
+        if (event.type == MEError) {
+          return std::unexpected("Initial video MFT error");
+        }
+        if (event.type == METransformHaveOutput) {
+          return std::unexpected("Video output before first input");
+        }
+        if (event.type == METransformNeedInput) {
+          ++mft->credits;
+        }
+      }
+
+      if (Clock::now() > first_credit_deadline) {
+        return std::unexpected("Video MFT did not request first input within 5s");
+      }
+    }
+
+    // CPU 软件模式需要额外创建 Staging 读回纹理
+    if (!mft->gpu) {
+      D3D11_TEXTURE2D_DESC staging_desc{};
+      textures[0].texture->GetDesc(&staging_desc);
+      staging_desc.Usage = D3D11_USAGE_STAGING;
+      staging_desc.BindFlags = 0;
+      staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      MF_TRY(device->CreateTexture2D(&staging_desc, nullptr, mft->staging.put()));
+    }
+
+    Logger().info(
+        "Recording video: backend=mft ({}), GPU={}, adapter={}, LUID={:08X}:{:08X}, {}x{}@{}, "
+        "HDR={}, wgc_pool={} latest=1 input_pool={}",
+        mft->name, mft->gpu, utils::string::ToUtf8(desc.Description),
+        UINT(desc.AdapterLuid.HighPart), desc.AdapterLuid.LowPart, config.width, config.height,
+        config.fps, config.enable_hdr, k_capture_pool_size, k_video_pool_size);
+  } else {
+    auto& nv = std::get<NvencBackend>(backend);
+    Logger().info(
+        "Recording video: backend=nvenc ({}), GPU=true, adapter={}, LUID={:08X}:{:08X}, {}x{}@{}, "
+        "HDR={}, wgc_pool={} latest=1 input_pool={}",
+        nv.session.summary, utils::string::ToUtf8(desc.Description),
+        UINT(desc.AdapterLuid.HighPart), desc.AdapterLuid.LowPart, config.width, config.height,
+        config.fps, config.enable_hdr, k_capture_pool_size, k_video_pool_size);
   }
-
-  MF_TRY(encoder.transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
-  MF_TRY(encoder.transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
-
-  // 等待硬件 MFT 请求首个输入额度（超时 5 秒）
-  const auto first_credit_deadline = Clock::now() + std::chrono::seconds(5);
-  while (!credits && !session.failed.load()) {
-    if (session.stop_qpc_100ns.load() >= 0) {
-      return std::unexpected("Recording startup cancelled");
-    }
-
-    std::unique_lock lock(signals->mutex);
-    signals->changed.wait_for(lock, std::chrono::milliseconds(10));
-
-    while (!signals->events.empty()) {
-      const auto [type, status] = signals->events.front();
-      signals->events.pop_front();
-
-      if (FAILED(status)) {
-        return std::unexpected(utils::media::mft::hr_error("Initial video MFT event", status));
-      }
-      if (type == MEError) {
-        return std::unexpected("Initial video MFT error");
-      }
-      if (type == METransformHaveOutput) {
-        return std::unexpected("Video output before first input");
-      }
-      if (type == METransformNeedInput) {
-        ++credits;
-      }
-    }
-
-    if (Clock::now() > first_credit_deadline) {
-      return std::unexpected("Video MFT did not request first input within 5s");
-    }
-  }
-
-  Logger().info(
-      "Recording video: {}, GPU={}, adapter={}, LUID={:08X}:{:08X}, {}x{}@{}, HDR={}, "
-      "wgc_pool={} latest=1 input_pool={}",
-      encoder.name, encoder.gpu, utils::string::ToUtf8(desc.Description),
-      UINT(desc.AdapterLuid.HighPart), desc.AdapterLuid.LowPart, config.width, config.height,
-      config.fps, config.enable_hdr, k_capture_pool_size, k_video_pool_size);
 
   // 广播视频流已准备就绪（stream 0 ready）
   {
@@ -709,28 +871,66 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
   std::deque<LONGLONG> expected;
   std::optional<utils::media::mft::Packet> pending;
   std::optional<LONGLONG> last_input;
-  wil::com_ptr<ID3D11Texture2D> staging;
-
-  // CPU 软件模式需要额外创建 Staging 读回纹理
-  if (!encoder.gpu) {
-    D3D11_TEXTURE2D_DESC staging_desc{};
-    textures[0].texture->GetDesc(&staging_desc);
-    staging_desc.Usage = D3D11_USAGE_STAGING;
-    staging_desc.BindFlags = 0;
-    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    MF_TRY(device->CreateTexture2D(&staging_desc, nullptr, staging.put()));
-  }
-
   bool type_published = false;
   auto last_progress = Clock::now();
+  std::optional<Clock::time_point> submit_blocked_since;
 
-  // 从 MFT 拉取压缩输出包的闭包：严格校验 PTS/DTS，以保留包确定前一个包的 duration
-  const auto pull_mode = encoder.gpu ? utils::media::mft::PullMode::asynchronous
-                                     : utils::media::mft::PullMode::synchronous;
-  auto collect = [&]() -> std::expected<void, std::string> {
+  // 统一输出包校验与封装投递管线（MFT 与 NVENC 共用唯一一套时间轴不变量）
+  auto accept_packet = [&](utils::media::mft::Packet packet) -> std::expected<void, std::string> {
+    // 验证输出时间戳单调递增，且禁止 B 帧重排序
+    if (expected.empty() || std::llabs(packet.pts - expected.front()) > 1 ||
+        packet.dts != packet.pts) {
+      return std::unexpected(
+          std::format("Video timestamp changed/reordered: expected={} PTS={} DTS={}",
+                      expected.empty() ? -1 : expected.front(), packet.pts, packet.dts));
+    }
+    expected.pop_front();
+    ++session.video_encoded;
+    last_progress = Clock::now();
+    submit_blocked_since.reset();
+
+    session.video_delay_100ns.store(time::elapsed_since_start_100ns(session.start_qpc_100ns) -
+                                    packet.pts);
+
+    // 首次获取到实际输出格式时发布给封装线程
+    if (!type_published) {
+      wil::com_ptr<IMFMediaType> negotiated;
+      if (auto* mft = std::get_if<MftBackend>(&backend)) {
+        MF_TRY(mft->transform->GetOutputCurrentType(0, negotiated.put()));
+      } else {
+        negotiated = std::get<NvencBackend>(backend).output_type;
+      }
+
+      std::lock_guard lock(session.mutex);
+      session.streams[0].type = std::move(negotiated);
+      type_published = true;
+      session.changed.notify_all();
+    }
+
+    // 用后一帧的 PTS 准确计算前一帧的持续时长并投递到封装队列
+    if (pending) {
+      pending->duration = packet.pts - pending->pts;
+      if (pending->duration <= 0) {
+        return std::unexpected("Non-increasing video PTS");
+      }
+      MF_TRY(pending->sample->SetSampleDuration(pending->duration));
+
+      auto queued = mux::enqueue(app_state, 0, std::move(*pending));
+      if (!queued) {
+        return queued;
+      }
+    }
+    pending = std::move(packet);
+    return {};
+  };
+
+  // MFT 输出拉取辅助
+  auto collect_mft = [&](MftBackend& mft) -> std::expected<void, std::string> {
+    const auto pull_mode = mft.gpu ? utils::media::mft::PullMode::asynchronous
+                                   : utils::media::mft::PullMode::synchronous;
     while (!session.failed.load()) {
       session.video_stage.store("ProcessOutput");
-      auto sample = utils::media::mft::pull(encoder.transform.get(), pull_mode);
+      auto sample = utils::media::mft::pull(mft.transform.get(), pull_mode);
       if (!sample) {
         return std::unexpected(sample.error());
       }
@@ -742,51 +942,33 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
       if (!packet) {
         return std::unexpected(packet.error());
       }
-
-      // 验证输出时间戳单调递增，且禁止 B 帧重排序
-      if (expected.empty() || std::llabs(packet->pts - expected.front()) > 1 ||
-          packet->dts != packet->pts) {
-        return std::unexpected(
-            std::format("Video timestamp changed/reordered: expected={} PTS={} DTS={}",
-                        expected.empty() ? -1 : expected.front(), packet->pts, packet->dts));
+      auto accepted = accept_packet(std::move(*packet));
+      if (!accepted) {
+        return accepted;
       }
-      expected.pop_front();
-      ++session.video_encoded;
-      last_progress = Clock::now();
-
-      session.video_delay_100ns.store(time::elapsed_since_start_100ns(session.start_qpc_100ns) -
-                                      packet->pts);
-
-      // 首次获取到实际输出格式时发布给封装线程
-      if (!type_published) {
-        wil::com_ptr<IMFMediaType> negotiated;
-        MF_TRY(encoder.transform->GetOutputCurrentType(0, negotiated.put()));
-
-        std::lock_guard lock(session.mutex);
-        session.streams[0].type = std::move(negotiated);
-        type_published = true;
-        session.changed.notify_all();
-      }
-
-      // 用后一帧的 PTS 准确计算前一帧的持续时长并投递到封装队列
-      if (pending) {
-        pending->duration = packet->pts - pending->pts;
-        if (pending->duration <= 0) {
-          return std::unexpected("Non-increasing video PTS");
-        }
-        MF_TRY(pending->sample->SetSampleDuration(pending->duration));
-
-        auto queued = mux::enqueue(app_state, 0, std::move(*pending));
-        if (!queued) {
-          return queued;
-        }
-      }
-      pending = std::move(*packet);
       if (pull_mode == utils::media::mft::PullMode::asynchronous) {
         return {};
       }
     }
+    return {};
+  };
 
+  // NVENC 非阻塞按序回收所有已就绪的在途帧
+  auto collect_nvenc = [&](NvencBackend& nv) -> std::expected<void, std::string> {
+    while (!session.failed.load()) {
+      session.video_stage.store("NvencCollect");
+      auto frame = utils::media::nvenc::try_collect(nv.session);
+      if (!frame) {
+        return std::unexpected(frame.error());
+      }
+      if (!*frame) {
+        return {};
+      }
+      auto accepted = accept_packet(std::move((**frame).packet));
+      if (!accepted) {
+        return accepted;
+      }
+    }
     return {};
   };
 
@@ -798,6 +980,7 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
       next = end;
     }
   };
+
   bool draining = false;
   bool drained = false;
   bool notified = false;
@@ -805,15 +988,40 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
   auto drain_started = Clock::now();
   auto next_log = Clock::now() + std::chrono::seconds(1);
   std::uint64_t last_skipped = 0;
+  std::uint64_t last_submitted_update = 0;
+  std::uint64_t fresh_submitted = 0;
+  std::uint64_t reused_submitted = 0;
 
-  // 视频主处理循环：驱动帧节拍、转换输入、处理异步事件并收集输出
+  auto last_loop_start = Clock::now();
+  double max_worker_gap_ms = 0.0;
+  double max_event_drain_ms = 0.0;
+  double max_capture_consume_ms = 0.0;
+  double max_convert_flush_ms = 0.0;
+  double max_submit_ms = 0.0;
+  double max_wait_ms = 0.0;
+  std::optional<Clock::time_point> credit_wait_start;
+  Clock::duration max_credit_wait{};
+  Clock::duration max_credit_dispatch{};
+  auto track_credit_wait = [&](Clock::time_point now) {
+    if (credit_wait_start) {
+      max_credit_wait = std::max(max_credit_wait, now - *credit_wait_start);
+    }
+  };
+
+  // 视频主处理循环：驱动帧节拍、转换输入、收集编码输出并处理排空
   while (!drained && !session.failed.load()) {
-    std::deque<std::pair<MediaEventType, HRESULT>> events;
-    bool new_frame;
-    UINT pool_used;
-    std::uint64_t returned;
+    const auto loop_start = Clock::now();
+    max_worker_gap_ms =
+        std::max(max_worker_gap_ms,
+                 std::chrono::duration<double, std::milli>(loop_start - last_loop_start).count());
+    last_loop_start = loop_start;
 
-    // 提取 MFT 事件与捕获更新信号
+    std::deque<EncoderEvent> events;
+    bool new_frame = false;
+    UINT pool_used = 0;
+    std::uint64_t returned = 0;
+
+    // 提取信号与捕获更新状态
     {
       std::lock_guard lock(signals->mutex);
       if (!signals->error.empty()) {
@@ -821,36 +1029,78 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
       }
       events.swap(signals->events);
       new_frame = std::exchange(signals->frame_pending, false);
-      session.pool_peak.store(signals->peak);
-      pool_used = signals->used;
-      returned = signals->returned;
+      if (std::holds_alternative<MftBackend>(backend)) {
+        session.pool_peak.store(signals->peak);
+        pool_used = signals->used;
+        returned = signals->returned;
+      }
     }
 
-    // 消费所有 MFT 事件
-    for (const auto& [type, status] : events) {
-      if (FAILED(status)) {
-        return std::unexpected(utils::media::mft::hr_error("Video MFT event", status));
-      }
-      if (type == MEError) {
-        return std::unexpected("Video MFT emitted MEError");
-      }
-      if (type == METransformNeedInput && !draining) {
-        ++credits;
-      }
-      if (type == METransformHaveOutput) {
-        auto output = collect();
-        if (!output) {
-          return output;
+    // 消费编码器异步事件或回收已完成的在途输出
+    const auto event_drain_started = Clock::now();
+    if (auto* mft = std::get_if<MftBackend>(&backend)) {
+      for (const auto& [type, status, callback_at] : events) {
+        if (FAILED(status)) {
+          return std::unexpected(utils::media::mft::hr_error("Video MFT event", status));
+        }
+        if (type == MEError) {
+          return std::unexpected("Video MFT emitted MEError");
+        }
+        if (type == METransformNeedInput && !draining) {
+          const auto now = Clock::now();
+          max_credit_dispatch = std::max(max_credit_dispatch, now - callback_at);
+          track_credit_wait(now);
+          credit_wait_start.reset();
+          ++mft->credits;
+        }
+        if (type == METransformHaveOutput) {
+          auto output = collect_mft(*mft);
+          if (!output) {
+            return output;
+          }
+        }
+        if (type == METransformDrainComplete) {
+          drained = true;
         }
       }
-      if (type == METransformDrainComplete) {
-        drained = true;
+    } else {
+      auto& nv = std::get<NvencBackend>(backend);
+      auto collected = collect_nvenc(nv);
+      if (!collected) {
+        return collected;
+      }
+      if (draining) {
+        // 若此前提交 EOS 时硬件队列暂满（Busy），在回收在途输出后继续重试提交 EOS
+        if (!nv.session.eos_submitted) {
+          auto eos = utils::media::nvenc::begin_drain(nv.session);
+          if (!eos) {
+            return std::unexpected(eos.error());
+          }
+        }
+        if (nv.session.eos_submitted) {
+          auto done = utils::media::nvenc::is_drain_complete(nv.session);
+          if (!done) {
+            return std::unexpected(done.error());
+          }
+          if (*done) {
+            drained = true;
+          }
+        }
+      }
+      pool_used = utils::media::nvenc::in_flight_count(nv.session);
+      session.pool_peak.store(nv.session.peak_in_flight);
+      if (pool_used < k_video_pool_size) {
+        track_credit_wait(Clock::now());
+        credit_wait_start.reset();
       }
     }
+    max_event_drain_ms = std::max(
+        max_event_drain_ms,
+        std::chrono::duration<double, std::milli>(Clock::now() - event_drain_started).count());
 
     const auto stop = session.stop_qpc_100ns.load();
 
-    // 触发停止：关闭 WGC 捕获并向 MFT 发送 Drain 指令
+    // 触发停止：冻结截止点、停止 WGC 捕获并向后端发送 Drain / EOS
     if (stop >= 0 && !draining) {
       // 按请求时冻结的截止点结清未提交时间格，不把设备关闭和排空耗时算成欠帧。
       const auto duration = time::relative_timestamp_100ns(session.start_qpc_100ns, stop);
@@ -861,27 +1111,42 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
       expire_before(end);
       draining = true;
       drain_started = Clock::now();
+      track_credit_wait(drain_started);
+      credit_wait_start.reset();
+      submit_blocked_since.reset();
       utils::graphics::capture::stop_capture_session(capture);
 
-      MF_TRY(encoder.transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0));
-      MF_TRY(encoder.transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0));
+      if (auto* mft = std::get_if<MftBackend>(&backend)) {
+        MF_TRY(mft->transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0));
+        MF_TRY(mft->transform->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0));
 
-      if (!encoder.gpu) {
-        auto output = collect();
-        if (!output) {
-          return output;
+        if (!mft->gpu) {
+          auto output = collect_mft(*mft);
+          if (!output) {
+            return output;
+          }
+          drained = true;
         }
-        drained = true;
+      } else {
+        auto& nv = std::get<NvencBackend>(backend);
+        auto eos = utils::media::nvenc::begin_drain(nv.session);
+        if (!eos) {
+          return std::unexpected(eos.error());
+        }
       }
     }
 
     // 更新 latest 不依赖编码额度；WGC 暂无新帧时继续保留原画面。
     if (!draining && new_frame) {
       session.video_stage.store("capture_latest");
+      const auto consume_started = Clock::now();
       auto consumed = consume();
       if (!consumed) {
         return std::unexpected(consumed.error());
       }
+      max_capture_consume_ms = std::max(
+          max_capture_consume_ms,
+          std::chrono::duration<double, std::milli>(Clock::now() - consume_started).count());
     }
 
     // 根据 QPC 时钟计算当前理论应该推进到的时间格 target
@@ -890,140 +1155,213 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
 
     // 按录制时钟送 latest，不要求 WGC 在这一格交付新画面。
     if (!draining && session.stop_qpc_100ns.load() < 0 && target >= next) {
-      // 只放弃已经过去的时间格；当前格仍可等待额度和纹理归还。
+      // 只放弃已经过去的时间格；当前格仍可等待额度和空闲纹理槽。
       expire_before(target);
 
-      std::optional<UINT> slot;
+      const auto pts = time::timestamp_for_index(target, config.fps);
+      const auto nominal_duration = time::timestamp_for_index(target + 1, config.fps) - pts;
+      const bool discontinuity =
+          last_input && pts - *last_input > (ticks_per_second + config.fps - 1) / config.fps;
 
-      // 拥有 MFT 输入额度时，从 4 槽有界池租借空闲纹理；不限制编码器内部在途帧数，避免多帧缓冲死锁
-      if (credits) {
-        std::lock_guard lock(signals->mutex);
-        for (UINT i = 0; i < k_video_pool_size; ++i) {
-          if (signals->busy[i]) {
-            continue;
-          }
-          slot = i;
-          signals->busy[i] = true;
-          signals->frames[i] = target;
-          signals->borrowed[i] = Clock::now();
-          signals->peak = std::max(signals->peak, ++signals->used);
-          break;
-        }
-      }
-
-      if (slot) {
-        bool armed = false;
-        auto unsubmitted = wil::scope_exit([&] {
-          if (!armed) {
-            return_slot(signals, *slot, target);
-          }
-        });
-
-        // 调用 Direct3D Compute Shader 将当前画面转换为 NV12 / P010
-        session.video_stage.store("convert");
-        auto converted = utils::media::video_convert::convert_frame(*conversion, context.get(),
-                                                                    latest.get(), textures[*slot]);
-        if (!converted) {
-          return std::unexpected(converted.error());
-        }
-        context->Flush();
-
-        // 构造 Tracked Sample，将样本生命周期与槽位归还关联
-        wil::com_ptr<IMFTrackedSample> tracked;
-        wil::com_ptr<IMFSample> sample;
-        wil::com_ptr<IMFMediaBuffer> buffer;
-        MF_TRY(MFCreateTrackedSample(tracked.put()));
-        MF_TRY(tracked->QueryInterface(IID_PPV_ARGS(sample.put())));
-
-        UINT32 bytes = 0;
-        MF_TRY(encoder.input->GetUINT32(MF_MT_SAMPLE_SIZE, &bytes));
-
-        if (encoder.gpu) {
-          // 硬件编码：直接绑定 DXGI Surface 缓冲区，零内存拷贝
-          MF_TRY(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), textures[*slot].texture.get(),
-                                           0, FALSE, buffer.put()));
-        } else {
-          // 软件编码：通过 Staging 纹理将显存 NV12 读回系统内存
-          session.video_stage.store("readback");
-          context->CopyResource(staging.get(), textures[*slot].texture.get());
-
-          D3D11_MAPPED_SUBRESOURCE mapped{};
-          MF_TRY(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
-          auto unmap = wil::scope_exit([&] { context->Unmap(staging.get(), 0); });
-
-          MF_TRY(MFCreateMemoryBuffer(bytes, buffer.put()));
-          BYTE* destination = nullptr;
-          MF_TRY(buffer->Lock(&destination, nullptr, nullptr));
-
-          for (UINT y = 0; y < config.height + config.height / 2; ++y) {
-            std::memcpy(destination + std::size_t(y) * config.width,
-                        static_cast<const BYTE*>(mapped.pData) + std::size_t(y) * mapped.RowPitch,
-                        config.width);
-          }
-          MF_TRY(buffer->Unlock());
-        }
-
-        MF_TRY(buffer->SetCurrentLength(bytes));
-        MF_TRY(sample->AddBuffer(buffer.get()));
-
-        // 计算该帧时间戳与单帧理论时长
-        const auto pts = time::timestamp_for_index(target, config.fps);
-        MF_TRY(sample->SetSampleTime(pts));
-        MF_TRY(sample->SetSampleDuration(time::timestamp_for_index(target + 1, config.fps) - pts));
-
-        // 存在跳帧间隙时标记 Discontinuity
-        if (last_input && pts - *last_input > (ticks_per_second + config.fps - 1) / config.fps) {
-          MF_TRY(sample->SetUINT32(MFSampleExtension_Discontinuity, TRUE));
-        }
-
-        // 注册样本归还回调，在编码器用完后释放槽位
-        auto callback = Microsoft::WRL::Make<SampleReturned>(signals, *slot, target);
-        if (!callback) {
-          return std::unexpected("Cannot allocate texture return callback");
-        }
-        MF_TRY(tracked->SetAllocator(callback.Get(), nullptr));
-
-        armed = true;
-        tracked.reset();
-
-        // 转换期间收到停止请求时，释放这份未提交样本，下一轮按截止点排空。
-        if (session.stop_qpc_100ns.load() >= 0) {
-          continue;
-        }
-
-        // 提交帧至视频 MFT 输入
-        session.video_stage.store("ProcessInput");
-        MF_TRY(encoder.transform->ProcessInput(0, sample.get(), 0));
-
-        if (encoder.gpu) {
-          --credits;
-        }
-
+      auto record_accepted = [&] {
         if (expected.empty()) {
           last_progress = Clock::now();
         }
+        submit_blocked_since.reset();
         expected.push_back(pts);
         last_input = pts;
         next = target + 1;
         ++session.video_submitted;
+        if (latest_updates != last_submitted_update) {
+          ++fresh_submitted;
+          last_submitted_update = latest_updates;
+        } else {
+          ++reused_submitted;
+        }
+      };
 
-        sample.reset();
-        buffer.reset();
+      if (auto* mft = std::get_if<MftBackend>(&backend)) {
+        // 只统计已有到期帧却拿不到额度的连续等待，不计正常帧间空闲。
+        if (!mft->credits && !credit_wait_start) {
+          credit_wait_start = Clock::now();
+        }
 
-        // 同步软件 MFT 立即轮询拉取输出
-        if (!encoder.gpu) {
-          auto output = collect();
-          if (!output) {
-            return output;
+        std::optional<UINT> slot;
+        if (mft->credits) {
+          std::lock_guard lock(signals->mutex);
+          for (UINT i = 0; i < k_video_pool_size; ++i) {
+            if (signals->busy[i]) {
+              continue;
+            }
+            slot = i;
+            signals->busy[i] = true;
+            signals->frames[i] = target;
+            signals->borrowed[i] = Clock::now();
+            signals->peak = std::max(signals->peak, ++signals->used);
+            break;
+          }
+        }
+
+        if (!slot) {
+          if (!submit_blocked_since) {
+            submit_blocked_since = Clock::now();
+          }
+        } else {
+          bool armed = false;
+          auto unsubmitted = wil::scope_exit([&] {
+            if (!armed) {
+              return_slot(signals, *slot, target);
+            }
+          });
+
+          session.video_stage.store("convert");
+          const auto convert_started = Clock::now();
+          auto converted = utils::media::video_convert::convert_frame(
+              *conversion, context.get(), latest.get(), textures[*slot]);
+          if (!converted) {
+            return std::unexpected(converted.error());
+          }
+          context->Flush();
+          max_convert_flush_ms = std::max(
+              max_convert_flush_ms,
+              std::chrono::duration<double, std::milli>(Clock::now() - convert_started).count());
+
+          wil::com_ptr<IMFTrackedSample> tracked;
+          wil::com_ptr<IMFSample> sample;
+          wil::com_ptr<IMFMediaBuffer> buffer;
+          MF_TRY(MFCreateTrackedSample(tracked.put()));
+          MF_TRY(tracked->QueryInterface(IID_PPV_ARGS(sample.put())));
+
+          UINT32 bytes = 0;
+          MF_TRY(mft->input->GetUINT32(MF_MT_SAMPLE_SIZE, &bytes));
+
+          if (mft->gpu) {
+            MF_TRY(MFCreateDXGISurfaceBuffer(
+                __uuidof(ID3D11Texture2D), textures[*slot].texture.get(), 0, FALSE, buffer.put()));
+          } else {
+            session.video_stage.store("readback");
+            context->CopyResource(mft->staging.get(), textures[*slot].texture.get());
+
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            MF_TRY(context->Map(mft->staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
+            auto unmap = wil::scope_exit([&] { context->Unmap(mft->staging.get(), 0); });
+
+            MF_TRY(MFCreateMemoryBuffer(bytes, buffer.put()));
+            BYTE* destination = nullptr;
+            MF_TRY(buffer->Lock(&destination, nullptr, nullptr));
+
+            for (UINT y = 0; y < config.height + config.height / 2; ++y) {
+              std::memcpy(destination + std::size_t(y) * config.width,
+                          static_cast<const BYTE*>(mapped.pData) + std::size_t(y) * mapped.RowPitch,
+                          config.width);
+            }
+            MF_TRY(buffer->Unlock());
+          }
+
+          MF_TRY(buffer->SetCurrentLength(bytes));
+          MF_TRY(sample->AddBuffer(buffer.get()));
+          MF_TRY(sample->SetSampleTime(pts));
+          MF_TRY(sample->SetSampleDuration(nominal_duration));
+          if (discontinuity) {
+            MF_TRY(sample->SetUINT32(MFSampleExtension_Discontinuity, TRUE));
+          }
+
+          auto callback = Microsoft::WRL::Make<SampleReturned>(signals, *slot, target);
+          if (!callback) {
+            return std::unexpected("Cannot allocate texture return callback");
+          }
+          MF_TRY(tracked->SetAllocator(callback.Get(), nullptr));
+
+          armed = true;
+          tracked.reset();
+
+          // 转换期间收到停止请求时，释放这份未提交样本，下一轮按截止点排空。
+          if (session.stop_qpc_100ns.load() >= 0) {
+            continue;
+          }
+
+          session.video_stage.store("ProcessInput");
+          const auto submit_started = Clock::now();
+          MF_TRY(mft->transform->ProcessInput(0, sample.get(), 0));
+          max_submit_ms = std::max(
+              max_submit_ms,
+              std::chrono::duration<double, std::milli>(Clock::now() - submit_started).count());
+
+          if (mft->gpu) {
+            --mft->credits;
+          }
+          record_accepted();
+
+          sample.reset();
+          buffer.reset();
+
+          if (!mft->gpu) {
+            auto output = collect_mft(*mft);
+            if (!output) {
+              return output;
+            }
+          }
+        }
+      } else {
+        auto& nv = std::get<NvencBackend>(backend);
+        const auto slot = utils::media::nvenc::find_free_slot(nv.session);
+        if (!slot) {
+          if (!credit_wait_start) {
+            credit_wait_start = Clock::now();
+          }
+          if (!submit_blocked_since) {
+            submit_blocked_since = Clock::now();
+          }
+        } else {
+          session.video_stage.store("convert");
+          const auto convert_started = Clock::now();
+          auto converted = utils::media::video_convert::convert_frame(
+              *conversion, context.get(), latest.get(), textures[*slot]);
+          if (!converted) {
+            return std::unexpected(converted.error());
+          }
+          context->Flush();
+          max_convert_flush_ms = std::max(
+              max_convert_flush_ms,
+              std::chrono::duration<double, std::milli>(Clock::now() - convert_started).count());
+
+          // 转换期间收到停止请求时放弃本帧提交，下一轮按截止点发送 EOS 排空
+          if (session.stop_qpc_100ns.load() >= 0) {
+            continue;
+          }
+
+          session.video_stage.store("NvencSubmit");
+          const auto submit_started = Clock::now();
+          auto submitted = utils::media::nvenc::submit_slot(nv.session, *slot, pts,
+                                                            nominal_duration, discontinuity);
+          if (!submitted) {
+            return std::unexpected(submitted.error());
+          }
+          max_submit_ms = std::max(
+              max_submit_ms,
+              std::chrono::duration<double, std::milli>(Clock::now() - submit_started).count());
+
+          if (*submitted == utils::media::nvenc::SubmitResult::Busy) {
+            if (!submit_blocked_since) {
+              submit_blocked_since = Clock::now();
+            }
+          } else {
+            record_accepted();
+            pool_used = utils::media::nvenc::in_flight_count(nv.session);
+            session.pool_peak.store(nv.session.peak_in_flight);
           }
         }
       }
       // 暂时不能提交就保持 next，收到通知后重新选择当前最新格，不补历史帧。
     }
 
-    // 监控编码器死锁：已送入帧但在 10 秒内未产生任何输出判定为死锁
+    // 监控编码器死锁：已送入帧但在 10 秒内无任何输出，或连续 10 秒无法接受新帧
     if (!expected.empty() && Clock::now() - last_progress > std::chrono::seconds(10)) {
       return std::unexpected("Video encoder produced no output for 10 seconds with accepted input");
+    }
+    if (!draining && submit_blocked_since &&
+        Clock::now() - *submit_blocked_since > std::chrono::seconds(10)) {
+      return std::unexpected("Video encoder stayed blocked for 10 seconds without accepting input");
     }
 
     // 监控 Drain 超时：收尾排空耗时超过 30 秒判定为超时
@@ -1065,27 +1403,74 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
         notify_recording_write_backlog(app_state);
       }
 
+      track_credit_wait(Clock::now());
       Logger().debug(
-          "Recording progress: captured={} video={}/{} skipped={} audio={} pool={}/{} "
-          "compressed_bytes={} pcm_frames={} audio_available={} capture_age_ms={:.3f} "
-          "encode_delay_ms={:.3f} stages={}/{}/{}",
+          "Recording progress: backend={} captured={} video={}/{} fresh={} reused={} skipped={} "
+          "audio={} pool={}/{} compressed_bytes={} pcm_frames={} audio_available={} "
+          "capture_age_ms={:.3f} encode_delay_ms={:.3f} worker_gap_ms={:.3f} "
+          "event_drain_ms={:.3f} capture_consume_ms={:.3f} convert_flush_ms={:.3f} "
+          "submit_ms={:.3f} wait_ms={:.3f} max_slot_wait_ms={:.3f} max_credit_dispatch_ms={:.3f} "
+          "stages={}/{}/{}",
+          std::holds_alternative<NvencBackend>(backend) ? "nvenc" : "mft",
           session.video_captured.load(), session.video_encoded.load(),
-          session.video_submitted.load(), session.video_skipped.load(),
-          session.audio_encoded.load(), pool_used, session.pool_peak.load(), queued, pcm_frames,
-          audio_available, (time::query_qpc_100ns() - last_capture_qpc) / 10000.0,
-          session.video_delay_100ns.load() / 10000.0, session.video_stage.load(),
-          session.audio_stage.load(), session.mux_stage.load());
+          session.video_submitted.load(), fresh_submitted, reused_submitted,
+          session.video_skipped.load(), session.audio_encoded.load(), pool_used,
+          session.pool_peak.load(), queued, pcm_frames, audio_available,
+          (time::query_qpc_100ns() - last_capture_qpc) / 10000.0,
+          session.video_delay_100ns.load() / 10000.0, max_worker_gap_ms, max_event_drain_ms,
+          max_capture_consume_ms, max_convert_flush_ms, max_submit_ms, max_wait_ms,
+          std::chrono::duration<double, std::milli>(max_credit_wait).count(),
+          std::chrono::duration<double, std::milli>(max_credit_dispatch).count(),
+          session.video_stage.load(), session.audio_stage.load(), session.mux_stage.load());
 
       next_log = Clock::now() + std::chrono::seconds(1);
+      max_worker_gap_ms = 0.0;
+      max_event_drain_ms = 0.0;
+      max_capture_consume_ms = 0.0;
+      max_convert_flush_ms = 0.0;
+      max_submit_ms = 0.0;
+      max_wait_ms = 0.0;
+      max_credit_wait = {};
+      max_credit_dispatch = {};
     }
 
-    // 等待 MFT、WGC、纹理归还或 1ms 超时；已有通知会立即进入下一轮处理。
+    if (drained || session.failed.load()) {
+      break;
+    }
+
+    // 等待编码器事件、WGC 新帧或 1ms 超时；已有通知会立即进入下一轮处理。
     session.video_stage.store(draining ? "drain_wait" : "wait_event_or_tick");
-    std::unique_lock lock(signals->mutex);
-    signals->changed.wait_for(lock, std::chrono::milliseconds(1), [&] {
-      return !signals->events.empty() || signals->frame_pending || signals->returned != returned ||
-             !signals->error.empty();
-    });
+    const auto wait_started = Clock::now();
+    if (std::holds_alternative<MftBackend>(backend)) {
+      std::unique_lock lock(signals->mutex);
+      signals->changed.wait_for(lock, std::chrono::milliseconds(1), [&] {
+        return !signals->events.empty() || signals->frame_pending ||
+               signals->returned != returned || !signals->error.empty();
+      });
+    } else {
+      auto& nv = std::get<NvencBackend>(backend);
+      HANDLE handles[2]{};
+      DWORD handle_count = 0;
+      if (!draining) {
+        handles[handle_count++] = signals->frame_event.get();
+      }
+      if (HANDLE enc_handle = utils::media::nvenc::wait_handle(nv.session)) {
+        handles[handle_count++] = enc_handle;
+      }
+
+      if (handle_count > 0) {
+        const DWORD wait_rc = WaitForMultipleObjects(handle_count, handles, FALSE, 1);
+        if (wait_rc == WAIT_FAILED) {
+          return std::unexpected(
+              std::format("WaitForMultipleObjects(NVENC) failed: Win32 error {}", GetLastError()));
+        }
+      } else {
+        Sleep(1);
+      }
+    }
+    max_wait_ms =
+        std::max(max_wait_ms,
+                 std::chrono::duration<double, std::milli>(Clock::now() - wait_started).count());
   }
 
   if (session.failed.load()) {
@@ -1114,18 +1499,17 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
     return queued;
   }
 
-  // 彻底关闭并注销视频 MFT
+  // 彻底关闭并注销编码后端
   signals->closing.store(true);
-  if (encoder.gpu) {
-    MF_TRY(MFShutdownObject(encoder.transform.get()));
-  }
+  if (auto* mft = std::get_if<MftBackend>(&backend)) {
+    if (mft->gpu) {
+      MF_TRY(MFShutdownObject(mft->transform.get()));
+    }
+    mft->transform.reset();
+    mft->generator.reset();
+    mft->listener.Reset();
 
-  encoder.transform.reset();
-  generator.reset();
-  listener.Reset();
-
-  // 等待底层硬件驱动归还全部租借的纹理槽位（超时 5 秒）
-  {
+    // 等待底层硬件驱动归还全部租借的纹理槽位（超时 5 秒）
     std::unique_lock lock(signals->mutex);
     if (!signals->changed.wait_for(lock, std::chrono::seconds(5), [&] { return !signals->used; })) {
       return std::unexpected("Video input leases did not return after encoder shutdown");
@@ -1134,9 +1518,23 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
       return std::unexpected(signals->error);
     }
 
-    Logger().info("Recording video drain: {:.3f}ms; pool peak={} returns={} max_hold={:.3f}ms",
-                  std::chrono::duration<double, std::milli>(Clock::now() - drain_started).count(),
-                  signals->peak, signals->returned, signals->max_hold_ms);
+    Logger().info(
+        "Recording video drain: {:.3f}ms; backend=mft pool peak={} returns={} max_hold={:.3f}ms "
+        "fresh={} reused={}",
+        std::chrono::duration<double, std::milli>(Clock::now() - drain_started).count(),
+        signals->peak, signals->returned, signals->max_hold_ms, fresh_submitted, reused_submitted);
+  } else {
+    auto& nv = std::get<NvencBackend>(backend);
+    const auto peak = nv.session.peak_in_flight;
+    const auto completed = nv.session.total_completed;
+    const auto max_hold = nv.session.max_hold_ms;
+    utils::media::nvenc::destroy(nv.session);
+
+    Logger().info(
+        "Recording video drain: {:.3f}ms; backend=nvenc pool peak={} returns={} max_hold={:.3f}ms "
+        "fresh={} reused={}",
+        std::chrono::duration<double, std::milli>(Clock::now() - drain_started).count(), peak,
+        completed, max_hold, fresh_submitted, reused_submitted);
   }
 
   session.video_stage.store("done");

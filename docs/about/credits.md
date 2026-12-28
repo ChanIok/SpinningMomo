@@ -23,6 +23,7 @@ SpinningMomo（旋转吧大喵）的开发离不开以下优秀的开源项目�
 | [zlib](https://zlib.net/) | zlib License | https://zlib.net/ |
 | [libuv](https://libuv.org/) | MIT | https://github.com/libuv/libuv |
 | [DKM](https://github.com/genbattle/dkm) | MIT | https://github.com/genbattle/dkm |
+| [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | MIT | https://github.com/FFmpeg/nv-codec-headers |
 
 ### Web Frontend（Web 前端）
 

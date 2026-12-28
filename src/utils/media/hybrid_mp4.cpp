@@ -27,6 +27,10 @@ auto u32(View data, std::size_t at) -> std::uint32_t {
 auto u64(View data, std::size_t at) -> std::uint64_t {
   return (std::uint64_t(u32(data, at)) << 32) | u32(data, at + 4);
 }
+auto put16(Bytes& out, std::uint16_t value) -> void {
+  out.push_back(std::uint8_t(value >> 8));
+  out.push_back(std::uint8_t(value));
+}
 auto put32(Bytes& out, std::uint32_t value) -> void {
   for (int shift = 24; shift >= 0; shift -= 8) out.push_back(std::uint8_t(value >> shift));
 }
@@ -701,9 +705,68 @@ auto edit_box(const TrackTiming& value) -> Bytes {
   return box(tag('e', 'd', 't', 's'), box(tag('e', 'l', 's', 't'), elst));
 }
 
+// 为 HEVC VisualSampleEntry（hvc1/hev1）按需补全缺失的 HDR10 静态元数据 Box（mdcv + clli）
+auto patch_hdr_stsd(View stsd_payload, const HdrStaticMetadata& hdr) -> Result<Bytes> {
+  if (stsd_payload.size() < 16 || u32(stsd_payload, 4) != 1) {
+    return Bytes(stsd_payload.begin(), stsd_payload.end());
+  }
+
+  auto entry = parse_box(stsd_payload, 8);
+  if (!entry) return std::unexpected(entry.error());
+  if (entry->type != tag('h', 'v', 'c', '1') && entry->type != tag('h', 'e', 'v', '1')) {
+    return Bytes(stsd_payload.begin(), stsd_payload.end());
+  }
+
+  constexpr std::size_t k_visual_sample_entry_header = 78;
+  const auto entry_body = content(stsd_payload, *entry);
+  if (entry_body.size() < k_visual_sample_entry_header) {
+    return Bytes(stsd_payload.begin(), stsd_payload.end());
+  }
+
+  auto subboxes = children(entry_body.subspan(k_visual_sample_entry_header));
+  if (!subboxes) return std::unexpected(subboxes.error());
+
+  const bool has_mdcv = std::ranges::any_of(
+      *subboxes, [](const Box& b) { return b.type == tag('m', 'd', 'c', 'v'); });
+  const bool has_clli = std::ranges::any_of(
+      *subboxes, [](const Box& b) { return b.type == tag('c', 'l', 'l', 'i'); });
+  if (has_mdcv && has_clli) {
+    return Bytes(stsd_payload.begin(), stsd_payload.end());
+  }
+
+  Bytes updated_entry(entry_body.begin(), entry_body.end());
+  if (!has_mdcv) {
+    // Display P3 / D65 色域（0.00002 步进）与母版亮度（0.0001 nits 步进），对齐 SMPTE ST 2086
+    Bytes mdcv;
+    put16(mdcv, 13250);  // Green x = 0.2650
+    put16(mdcv, 34500);  // Green y = 0.6900
+    put16(mdcv, 7500);   // Blue x  = 0.1500
+    put16(mdcv, 3000);   // Blue y  = 0.0600
+    put16(mdcv, 34000);  // Red x   = 0.6800
+    put16(mdcv, 16000);  // Red y   = 0.3200
+    put16(mdcv, 15635);  // White x = 0.3127
+    put16(mdcv, 16450);  // White y = 0.3290
+    const auto max_mastering_nits =
+        std::clamp<std::uint32_t>(hdr.max_mastering_luminance, 1u, 10000u);
+    put32(mdcv, max_mastering_nits * 10000u);
+    put32(mdcv, hdr.min_mastering_luminance);
+    append(updated_entry, box(tag('m', 'd', 'c', 'v'), mdcv));
+  }
+  if (!has_clli) {
+    Bytes clli;
+    put16(clli, hdr.max_content_light_level);
+    put16(clli, hdr.max_frame_average_light_level);
+    append(updated_entry, box(tag('c', 'l', 'l', 'i'), clli));
+  }
+
+  Bytes out(stsd_payload.begin(), stsd_payload.begin() + 8);
+  append(out, box(entry->type, updated_entry));
+  return out;
+}
+
 // 递归重建 trak 节点树：剥离旧碎片索引、更新时长头、注入完整 sample 表及新 edit 表
-auto rebuild(View payload, std::uint32_t parent, const Track& track, const TrackTiming& times)
-    -> Result<Bytes> {
+auto rebuild(View payload, std::uint32_t parent, const Track& track, const TrackTiming& times,
+             const std::optional<HdrStaticMetadata>& hdr) -> Result<Bytes> {
   auto list = children(payload);
   if (!list) return std::unexpected(list.error());
   Bytes out;
@@ -731,9 +794,13 @@ auto rebuild(View payload, std::uint32_t parent, const Track& track, const Track
     } else if (type == tag('m', 'd', 'i', 'a') || type == tag('m', 'i', 'n', 'f') ||
                type == tag('s', 't', 'b', 'l')) {
       // 递归深入容器子树
-      auto updated = rebuild(body, type, track, times);
+      auto updated = rebuild(body, type, track, times, hdr);
       if (!updated) return std::unexpected(updated.error());
       append(out, box(type, *updated));
+    } else if (parent == tag('s', 't', 'b', 'l') && type == tag('s', 't', 's', 'd') && hdr) {
+      auto patched = patch_hdr_stsd(body, *hdr);
+      if (!patched) return std::unexpected(patched.error());
+      append(out, box(type, *patched));
     } else {
       // 保留其他未经修改的原生节点
       append(out, payload.subspan(std::size_t(item.offset), std::size_t(item.size)));
@@ -752,7 +819,7 @@ auto rebuild(View payload, std::uint32_t parent, const Track& track, const Track
 }
 
 // 组装最终完整的总索引 moov：计算各轨时序、剥离 mvex 碎片声明、注入全局元数据
-auto full_moov(const Movie& movie) -> Result<Bytes> {
+auto full_moov(const Movie& movie, const std::optional<HdrStaticMetadata>& hdr) -> Result<Bytes> {
   std::map<std::uint32_t, TrackTiming> timings;
   std::uint64_t duration = 0;
   // 遍历所有含有效样本的轨道计算时序，并取最长轨道作为电影全局时长
@@ -782,7 +849,7 @@ auto full_moov(const Movie& movie) -> Result<Bytes> {
       auto track = std::ranges::find(movie.tracks, id, &Track::id);
       if (track == movie.tracks.end()) return std::unexpected("Unknown track while rebuilding");
       if (track->samples.empty()) continue;
-      auto updated = rebuild(body, item.type, *track, timings.at(id));
+      auto updated = rebuild(body, item.type, *track, timings.at(id), hdr);
       if (!updated) return std::unexpected(updated.error());
       append(result, box(item.type, *updated));
     } else if (item.type == tag('m', 'v', 'h', 'd')) {
@@ -842,7 +909,8 @@ auto commit(File& file, std::uint64_t offset, View moov) -> Result<void> {
 }  // namespace
 
 // 固化修复录制 MP4：扫描顶层 Box → 收集完整分片 → 重构全量索引 → 原地改写文件头
-auto finalize(const std::filesystem::path& path) -> Result<void> {
+auto finalize(const std::filesystem::path& path, std::optional<HdrStaticMetadata> hdr)
+    -> Result<void> {
   // 步骤 1：独占打开录制文件
   auto file = open_file(path);
   if (!file) return std::unexpected(file.error());
@@ -956,7 +1024,7 @@ auto finalize(const std::filesystem::path& path) -> Result<void> {
   }
   if (!sample_count) return std::unexpected("Recording has no complete media samples");
   // 步骤 4：基于所有有效样本重构全量 moov 索引
-  auto metadata = full_moov(*movie);
+  auto metadata = full_moov(*movie, hdr);
   if (!metadata) return std::unexpected(metadata.error());
   // 步骤 5：事务化提交：尾部追加新索引并就地改写文件头
   return commit(*file, movie->init_offset, *metadata);

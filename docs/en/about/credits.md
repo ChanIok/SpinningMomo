@@ -23,6 +23,7 @@ SpinningMomo is built upon the following excellent open-source projects. We exte
 | [zlib](https://zlib.net/) | zlib License | https://zlib.net/ |
 | [libuv](https://libuv.org/) | MIT | https://github.com/libuv/libuv |
 | [DKM](https://github.com/genbattle/dkm) | MIT | https://github.com/genbattle/dkm |
+| [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | MIT | https://github.com/FFmpeg/nv-codec-headers |
 
 ### Web Frontend
 

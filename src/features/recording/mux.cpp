@@ -225,10 +225,20 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
   }
   Logger().info("Recording mux finalize: {:.3f}ms", (time::query_qpc_100ns() - begin) / 10000.0);
 
-  // 原位重构 Hybrid MP4：将分片 MP4 索引整理到文件头部，兼顾录制防崩溃与播放秒开
+  // 原位改写初始头并在末尾追加完整 moov 索引，同时补齐 HDR10 容器级 mdcv/clli 元数据
   state.mux_stage.store("Hybrid MP4");
   const auto hybrid_begin = time::query_qpc_100ns();
-  auto finalized = utils::media::hybrid_mp4::finalize(path);
+  std::optional<utils::media::hybrid_mp4::HdrStaticMetadata> hdr_metadata;
+  if (state.config.enable_hdr) {
+    const auto peak = resolve_hdr_peak_nits(state.config.hdr_target_peak_nits);
+    hdr_metadata = utils::media::hybrid_mp4::HdrStaticMetadata{
+        .max_content_light_level = static_cast<std::uint16_t>(peak),
+        .max_frame_average_light_level = static_cast<std::uint16_t>(peak),
+        .max_mastering_luminance = peak,
+        .min_mastering_luminance = 0,
+    };
+  }
+  auto finalized = utils::media::hybrid_mp4::finalize(path, hdr_metadata);
   if (!finalized) {
     return finalized;
   }

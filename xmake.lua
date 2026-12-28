@@ -50,6 +50,7 @@ target("SpinningMomo")
     -- 添加包含目录
     add_includedirs("src")
     add_includedirs("third_party/dkm/include")
+    add_includedirs("third_party/nv-codec-headers/include")
     
     -- 添加源文件
     add_files("src/main.cpp")

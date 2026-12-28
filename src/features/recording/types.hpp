@@ -174,4 +174,9 @@ constexpr std::size_t k_packet_warning_bytes = k_max_packet_bytes / 4;
 // 桌面录制保留既有误触判定：编码帧数不超过三帧时丢弃。
 constexpr std::uint64_t k_discard_video_frame_threshold = 3;
 
+// 统一 HDR10 静态元数据峰值亮度范围（对齐 PQ 标准与显示器查询值，避免多处公式漂移）
+constexpr auto resolve_hdr_peak_nits(std::uint32_t peak_nits) -> std::uint32_t {
+  return std::clamp<std::uint32_t>(peak_nits, 203u, 10000u);
+}
+
 }  // namespace features::recording

@@ -596,3 +596,115 @@ TEST_CASE("Hybrid MP4 uses 64-bit media sizes and sample positions beyond 4 GiB"
     CHECK(get64(child(stbl(metadata), "co64"), 8) > UINT32_MAX);
   });
 }
+
+TEST_CASE("Hybrid MP4 injects missing HDR10 mdcv and clli boxes into hvc1/hev1 sample entries") {
+  auto get16 = [](View in, std::size_t at) -> std::uint16_t {
+    return static_cast<std::uint16_t>((std::uint16_t(in[at]) << 8) | in[at + 1]);
+  };
+  auto make_hevc_mp4 = [&](std::string_view fourcc, View extra_boxes) -> Bytes {
+    Bytes mvhd(24, 0), tkhd(28, 0), mdhd(24, 0);
+    mvhd[14] = 3;
+    mvhd[15] = 232;
+    tkhd[15] = 1;
+    mdhd[14] = 3;
+    mdhd[15] = 232;
+
+    Bytes entry_body(78, 0);
+    append(entry_body, extra_boxes);
+
+    Bytes stsd(4, 0);
+    put32(stsd, 1);
+    append(stsd, box(fourcc, entry_body));
+
+    auto tables = box("stsd", stsd);
+    append(tables, box("stsz", Bytes(12, 0)));
+    Bytes mdia = box("mdhd", mdhd);
+    append(mdia, box("minf", box("stbl", tables)));
+    Bytes trak = box("tkhd", tkhd);
+    append(trak, box("mdia", mdia));
+    Bytes trex(4, 0);
+    for (auto value : {1u, 1u, 100u, 4u, 0u}) put32(trex, value);
+    Bytes moov = box("mvhd", mvhd);
+    append(moov, box("trak", trak));
+    append(moov, box("mvex", box("trex", trex)));
+
+    auto bytes = box("ftyp", Bytes{'i', 's', 'o', 'm', 0, 0, 0, 0});
+    append(bytes, box("moov", moov));
+    append(bytes, make_fragment(0, 0));
+    return bytes;
+  };
+
+  // 1) hvc1 缺失 mdcv 与 clli：补齐 Display P3/D65 色度、最大/最小亮度与 MaxCLL/MaxFALL
+  in_temp([&](const auto& path) {
+    const auto colr_box = box("colr", Bytes{'n', 'c', 'l', 'x', 0, 9, 0, 16, 0, 9, 0});
+    save(path, make_hevc_mp4("hvc1", colr_box));
+
+    const utils::media::hybrid_mp4::HdrStaticMetadata hdr{
+        .max_content_light_level = 1000,
+        .max_frame_average_light_level = 1000,
+        .max_mastering_luminance = 1000,
+        .min_mastering_luminance = 50,
+    };
+    auto result = utils::media::hybrid_mp4::finalize(path, hdr);
+    REQUIRE_MESSAGE(result.has_value(), (result ? "" : result.error()));
+
+    const auto output = load(path);
+    const auto rebuilt_stsd = child(stbl(output), "stsd");
+    REQUIRE(rebuilt_stsd.size() > 8);
+    const auto hvc1 = child(rebuilt_stsd.subspan(8), "hvc1");
+    REQUIRE(hvc1.size() > 78);
+    const auto entry_children = hvc1.subspan(78);
+
+    const auto colr = child(entry_children, "colr");
+    REQUIRE(colr.size() == 11);
+
+    const auto mdcv = child(entry_children, "mdcv");
+    REQUIRE(mdcv.size() == 24);
+    // Display P3 / D65 (ISO/IEC 23008-2 G, B, R, W 顺序，0.00002 单位)
+    CHECK(get16(mdcv, 0) == 13250u);
+    CHECK(get16(mdcv, 2) == 34500u);
+    CHECK(get16(mdcv, 4) == 7500u);
+    CHECK(get16(mdcv, 6) == 3000u);
+    CHECK(get16(mdcv, 8) == 34000u);
+    CHECK(get16(mdcv, 10) == 16000u);
+    CHECK(get16(mdcv, 12) == 15635u);
+    CHECK(get16(mdcv, 14) == 16450u);
+    CHECK(get32(mdcv, 16) == 10'000'000u);
+    CHECK(get32(mdcv, 20) == 50u);
+
+    const auto clli = child(entry_children, "clli");
+    REQUIRE(clli.size() == 4);
+    CHECK(get32(clli, 0) == ((1000u << 16) | 1000u));
+  });
+
+  // 2) hev1 仅缺 clli：原样保留已有 mdcv，不覆写也不重复注入
+  in_temp([&](const auto& path) {
+    Bytes existing_mdcv_payload(24, 0xAB);
+    Bytes extra = box("mdcv", existing_mdcv_payload);
+    save(path, make_hevc_mp4("hev1", extra));
+
+    const utils::media::hybrid_mp4::HdrStaticMetadata hdr{
+        .max_content_light_level = 600,
+        .max_frame_average_light_level = 600,
+        .max_mastering_luminance = 600,
+        .min_mastering_luminance = 0,
+    };
+    auto result = utils::media::hybrid_mp4::finalize(path, hdr);
+    REQUIRE_MESSAGE(result.has_value(), (result ? "" : result.error()));
+
+    const auto output = load(path);
+    const auto rebuilt_stsd = child(stbl(output), "stsd");
+    REQUIRE(rebuilt_stsd.size() > 8);
+    const auto hev1 = child(rebuilt_stsd.subspan(8), "hev1");
+    REQUIRE(hev1.size() > 78);
+    const auto entry_children = hev1.subspan(78);
+
+    const auto mdcv = child(entry_children, "mdcv");
+    REQUIRE(mdcv.size() == 24);
+    CHECK(std::ranges::equal(mdcv, existing_mdcv_payload));
+
+    const auto clli = child(entry_children, "clli");
+    REQUIRE(clli.size() == 4);
+    CHECK(get32(clli, 0) == ((600u << 16) | 600u));
+  });
+}

@@ -40,6 +40,32 @@ function main() {
       `git clone --depth 1 --branch ${libUltraHdrRef} https://github.com/google/libultrahdr.git third_party/libultrahdr`
     );
   }
+
+  const nvCodecHeadersPath = path.join(thirdPartyDir, "nv-codec-headers");
+  const nvCodecHeader = path.join(
+    nvCodecHeadersPath,
+    "include",
+    "ffnvcodec",
+    "nvEncodeAPI.h"
+  );
+  const nvCodecRef = "n12.2.72.0";
+
+  if (fs.existsSync(nvCodecHeader)) {
+    console.log(`nv-codec-headers already exists, syncing to ${nvCodecRef}...`);
+    if (fs.existsSync(path.join(nvCodecHeadersPath, ".git"))) {
+      run(`git fetch origin tag ${nvCodecRef} --depth 1`, nvCodecHeadersPath);
+      run(`git checkout ${nvCodecRef}`, nvCodecHeadersPath);
+    } else {
+      console.warn(
+        `nv-codec-headers present but not a git clone; skip version sync. Remove the folder to re-fetch ${nvCodecRef}.`
+      );
+    }
+  } else {
+    console.log(`Cloning nv-codec-headers ${nvCodecRef}...`);
+    run(
+      `git clone --depth 1 --branch ${nvCodecRef} https://github.com/FFmpeg/nv-codec-headers.git third_party/nv-codec-headers`
+    );
+  }
 }
 
 main();
