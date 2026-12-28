@@ -226,6 +226,7 @@ watch(
 )
 
 let lightboxHistoryRestoreRequest = 0
+let pendingLightboxAssetReplaceCount = 0
 
 // 将浏览器历史中的暗房快照还原为 Store 选择，路由变化本身不直接操作界面组件。
 async function syncLightboxFromHistory() {
@@ -236,8 +237,11 @@ async function syncLightboxFromHistory() {
     return
   }
 
-  // URL 仍指向同一资产时只需保持现有暗房，不重复刷新查询结果。
-  if (store.lightbox.isOpen && store.selection.activeAssetId === snapshot.assetId) {
+  // 暗房内部切换资产（含对比模式切换左右焦点）正在原地 replace URL，或 URL 已指向同一资产时，不视为外部历史回退。
+  if (
+    store.lightbox.isOpen &&
+    (pendingLightboxAssetReplaceCount > 0 || store.selection.activeAssetId === snapshot.assetId)
+  ) {
     return
   }
 
@@ -315,7 +319,10 @@ watch(
       return
     }
 
-    void overlayHistory.replaceLightboxAsset(assetId)
+    pendingLightboxAssetReplaceCount += 1
+    void overlayHistory.replaceLightboxAsset(assetId).finally(() => {
+      pendingLightboxAssetReplaceCount = Math.max(0, pendingLightboxAssetReplaceCount - 1)
+    })
   }
 )
 

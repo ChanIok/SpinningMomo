@@ -521,7 +521,7 @@
   "gallery.input.wheel.smart": "智能切换",
   "gallery.input.wheel.zoom": "始终缩放",
   "gallery.input.wheel.navigate": "始终切换照片",
-  "gallery.input.wheel.smartDescription": "适屏时翻页，放大后缩放。按住 Ctrl 可随时缩放。",
+  "gallery.input.wheel.smartDescription": "单图适屏时翻页，放大或双图对比时缩放。按住 Ctrl 可随时缩放。",
   "gallery.input.wheel.zoomDescription": "只缩放，不翻页。缩至适屏时停止。",
   "gallery.input.wheel.navigateDescription": "放大后仍可翻页。按住 Ctrl 缩放。",
   "gallery.input.keyboard": "快捷键",

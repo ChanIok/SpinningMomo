@@ -54,6 +54,7 @@ const { t } = useI18n()
 const store = useGalleryStore()
 const session = useLightboxPhotoSession()
 
+const paneRef = ref<HTMLElement | null>(null)
 const viewportRef = ref<HTMLElement | null>(null)
 const stageRef = ref<HTMLElement | null>(null)
 const thumbnailImageRef = ref<HTMLImageElement | null>(null)
@@ -75,16 +76,22 @@ const fallbackImgFailed = ref(false)
 const thumbnailError = ref(false)
 let disposed = false
 
-// 鼠标拖拽状态
-const activePointerId = ref<number | null>(null)
-let dragStartX = 0
-let dragStartY = 0
-let lastPointerX = 0
-let lastPointerY = 0
-let dragMoved = false
-let activatedOnCurrentPointerDown = false
-let suppressStageClick = false
-let suppressStageClickTimer: number | null = null
+interface PanePointerGesture {
+  pointerId: number
+  startX: number
+  startY: number
+  lastX: number
+  lastY: number
+  /** 按下瞬间本侧是否已处于激活态；首次点击未激活侧只切换焦点，绝不触发缩放切换。 */
+  wasActiveOnDown: boolean
+  startedOnStage: boolean
+  panning: boolean
+  moved: boolean
+}
+
+// 单一指针手势状态：统一仲裁聚焦、拖拽平移与单击缩放，避免父子 pointerdown/click 时序耦合。
+const isPanning = ref(false)
+let activeGesture: PanePointerGesture | null = null
 let zoomRenderToken = 0
 
 const assetUrl = computed(() => (props.asset ? galleryApi.getAssetUrl(props.asset) : ''))
@@ -173,8 +180,8 @@ const imageError = computed(
 const stageCursor = computed<CSSProperties['cursor']>(() => {
   if (!props.asset || imageError.value) return 'default'
   if (props.fitMode === 'contain') return props.isActive ? 'zoom-in' : 'pointer'
-  if (isPannable.value) return activePointerId.value !== null ? 'grabbing' : 'grab'
-  return 'zoom-out'
+  if (isPannable.value) return isPanning.value ? 'grabbing' : 'grab'
+  return props.isActive ? 'zoom-out' : 'pointer'
 })
 
 const stageStyle = computed<CSSProperties>(() => ({
@@ -343,77 +350,78 @@ function applyPanDelta(deltaScrollX: number, deltaScrollY: number) {
   setViewportScroll(viewport.scrollLeft + deltaScrollX, viewport.scrollTop + deltaScrollY)
 }
 
-function scheduleClickSuppression() {
-  suppressStageClick = true
-  if (suppressStageClickTimer !== null) {
-    window.clearTimeout(suppressStageClickTimer)
-  }
-  suppressStageClickTimer = window.setTimeout(() => {
-    suppressStageClick = false
-    suppressStageClickTimer = null
-  }, 300)
+function isPointInsideStage(clientX: number, clientY: number): boolean {
+  const stage = stageRef.value
+  if (!stage) return false
+  const rect = stage.getBoundingClientRect()
+  return (
+    clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
+  )
 }
 
-function clearClickSuppression() {
-  suppressStageClick = false
-  if (suppressStageClickTimer !== null) {
-    window.clearTimeout(suppressStageClickTimer)
-    suppressStageClickTimer = null
+function resetPointerGesture(pointerId?: number) {
+  const id = pointerId ?? activeGesture?.pointerId
+  if (id !== undefined && paneRef.value?.hasPointerCapture(id)) {
+    paneRef.value.releasePointerCapture(id)
   }
-}
-
-function resetPointerState(pointerId?: number) {
-  const id = pointerId ?? activePointerId.value
-  if (id !== null && stageRef.value?.hasPointerCapture(id)) {
-    stageRef.value.releasePointerCapture(id)
-  }
-  activePointerId.value = null
-  dragMoved = false
+  activeGesture = null
+  isPanning.value = false
 }
 
 function handlePanePointerDown(event: PointerEvent) {
-  activatedOnCurrentPointerDown = false
-  if (event.button === 0 && !props.isActive) {
-    activatedOnCurrentPointerDown = true
-    emit('activate', props.side)
-  }
-}
+  if (event.button !== 0 || !event.isPrimary) return
 
-function handleStagePointerDown(event: PointerEvent) {
-  if (event.button !== 0 || !isPannable.value || !viewportRef.value || !stageRef.value) {
-    return
-  }
-
-  if (!props.isActive) {
+  // 在触发激活前锁定按下瞬间的焦点状态，确保“从未激活侧点入”的这次点击只切焦点。
+  const wasActiveOnDown = props.isActive
+  if (!wasActiveOnDown) {
     emit('activate', props.side)
   }
 
-  activePointerId.value = event.pointerId
-  dragStartX = event.clientX
-  dragStartY = event.clientY
-  lastPointerX = event.clientX
-  lastPointerY = event.clientY
-  dragMoved = false
-  clearClickSuppression()
-  stageRef.value.setPointerCapture(event.pointerId)
-  event.preventDefault()
+  resetPointerGesture()
+
+  const startedOnStage =
+    Boolean(props.asset) && !imageError.value && isPointInsideStage(event.clientX, event.clientY)
+  const panning = startedOnStage && isPannable.value && Boolean(viewportRef.value)
+
+  activeGesture = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastX: event.clientX,
+    lastY: event.clientY,
+    wasActiveOnDown,
+    startedOnStage,
+    panning,
+    moved: false,
+  }
+
+  if (panning && paneRef.value) {
+    isPanning.value = true
+    paneRef.value.setPointerCapture(event.pointerId)
+    event.preventDefault()
+  }
 }
 
-function handleStagePointerMove(event: PointerEvent) {
-  if (activePointerId.value !== event.pointerId || !viewportRef.value) {
+function handlePanePointerMove(event: PointerEvent) {
+  const gesture = activeGesture
+  if (!gesture || gesture.pointerId !== event.pointerId) {
     return
   }
 
-  const totalDx = event.clientX - dragStartX
-  const totalDy = event.clientY - dragStartY
-  if (!dragMoved && Math.hypot(totalDx, totalDy) >= DRAG_THRESHOLD) {
-    dragMoved = true
+  const totalDx = event.clientX - gesture.startX
+  const totalDy = event.clientY - gesture.startY
+  if (!gesture.moved && Math.hypot(totalDx, totalDy) >= DRAG_THRESHOLD) {
+    gesture.moved = true
   }
 
-  const stepDx = event.clientX - lastPointerX
-  const stepDy = event.clientY - lastPointerY
-  lastPointerX = event.clientX
-  lastPointerY = event.clientY
+  if (!gesture.panning || !isPannable.value || !viewportRef.value) {
+    return
+  }
+
+  const stepDx = event.clientX - gesture.lastX
+  const stepDy = event.clientY - gesture.lastY
+  gesture.lastX = event.clientX
+  gesture.lastY = event.clientY
 
   const viewport = viewportRef.value
   const prevScrollLeft = viewport.scrollLeft
@@ -432,47 +440,40 @@ function handleStagePointerMove(event: PointerEvent) {
   }
 }
 
-function handleStagePointerUp(event: PointerEvent) {
-  if (activePointerId.value !== event.pointerId) return
-  if (dragMoved) {
-    scheduleClickSuppression()
-  }
-  resetPointerState(event.pointerId)
-}
+function handlePanePointerUp(event: PointerEvent) {
+  const gesture = activeGesture
+  if (!gesture || gesture.pointerId !== event.pointerId) return
+  resetPointerGesture(event.pointerId)
 
-function handleStagePointerCancel(event: PointerEvent) {
-  if (activePointerId.value !== event.pointerId) return
-  if (dragMoved) {
-    scheduleClickSuppression()
-  }
-  resetPointerState(event.pointerId)
-}
+  const moved =
+    gesture.moved ||
+    Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) >= DRAG_THRESHOLD
 
-function handleStageLostPointerCapture(event: PointerEvent) {
-  if (activePointerId.value === event.pointerId) {
-    resetPointerState()
-  }
-}
-
-function handleStageClick(event: MouseEvent) {
-  if (suppressStageClick) {
-    clearClickSuppression()
-    activatedOnCurrentPointerDown = false
-    return
-  }
-  if (!props.asset || imageError.value) return
-
-  // 此次点击刚把焦点切到本侧时只完成聚焦，避免用户想看另一侧详情或打星时意外放大画面。
-  if (activatedOnCurrentPointerDown || !props.isActive) {
-    activatedOnCurrentPointerDown = false
-    if (!props.isActive) {
-      emit('activate', props.side)
-    }
+  // 仅当按下前本侧已激活、落在图片上且未发生拖动时，单击才切换 1:1 / 适屏。
+  if (
+    !gesture.wasActiveOnDown ||
+    !gesture.startedOnStage ||
+    moved ||
+    !props.asset ||
+    imageError.value ||
+    !isPointInsideStage(event.clientX, event.clientY)
+  ) {
     return
   }
 
   const { relX, relY } = getRelativePoint(event.clientX, event.clientY)
   emit('toggle-actual-click', { side: props.side, relX, relY })
+}
+
+function handlePanePointerCancel(event: PointerEvent) {
+  if (activeGesture?.pointerId !== event.pointerId) return
+  resetPointerGesture(event.pointerId)
+}
+
+function handlePaneLostPointerCapture(event: PointerEvent) {
+  if (activeGesture?.pointerId === event.pointerId) {
+    resetPointerGesture()
+  }
 }
 
 function handleViewportWheel(event: WheelEvent) {
@@ -556,7 +557,7 @@ watch(
 )
 
 watch(normalizedRotation, async () => {
-  resetPointerState()
+  resetPointerGesture()
   await nextTick()
   syncViewportCenter()
   session.requestRender()
@@ -614,7 +615,7 @@ watch(
     fallbackImgFailed.value = false
     thumbnailError.value = false
     frameReadyEmittedAssetId = null
-    resetPointerState()
+    resetPointerGesture()
 
     if (!assetId) {
       pendingCustomScroll = null
@@ -707,8 +708,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   disposed = true
-  clearClickSuppression()
-  resetPointerState()
+  resetPointerGesture()
   viewportRef.value?.removeEventListener('scroll', handleViewportScroll)
   session.setCompareZoomState(props.side, null, false, 1)
 })
@@ -729,9 +729,14 @@ defineExpose({
 
 <template>
   <div
+    ref="paneRef"
     :data-compare-side="side"
     class="relative h-full min-w-0 flex-1 overflow-hidden select-none"
     @pointerdown="handlePanePointerDown"
+    @pointermove="handlePanePointerMove"
+    @pointerup="handlePanePointerUp"
+    @pointercancel="handlePanePointerCancel"
+    @lostpointercapture="handlePaneLostPointerCapture"
     @contextmenu.capture="handlePaneContextMenu"
     @dragenter="handleDragEnter"
     @dragover="handleDragOver"
@@ -750,12 +755,6 @@ defineExpose({
           ref="stageRef"
           class="relative col-start-1 row-start-1 self-center justify-self-center select-none"
           :style="[stageStyle, imageError ? { visibility: 'hidden' } : undefined]"
-          @click="handleStageClick"
-          @pointerdown="handleStagePointerDown"
-          @pointermove="handleStagePointerMove"
-          @pointerup="handleStagePointerUp"
-          @pointercancel="handleStagePointerCancel"
-          @lostpointercapture="handleStageLostPointerCapture"
         >
           <img
             v-if="useFallbackImg && assetUrl"

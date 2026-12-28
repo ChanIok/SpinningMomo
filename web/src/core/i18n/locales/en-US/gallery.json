@@ -524,7 +524,7 @@
   "gallery.input.wheel.smart": "Smart switching",
   "gallery.input.wheel.zoom": "Always zoom",
   "gallery.input.wheel.navigate": "Always browse",
-  "gallery.input.wheel.smartDescription": "Browse when fitted, zoom when enlarged. Hold Ctrl to zoom anytime.",
+  "gallery.input.wheel.smartDescription": "Browse when fitted in single view; zoom when enlarged or comparing. Hold Ctrl to zoom anytime.",
   "gallery.input.wheel.zoomDescription": "Zooming out stops when the photo fits the window.",
   "gallery.input.wheel.navigateDescription": "Browse even when zoomed in. Hold Ctrl to zoom.",
   "gallery.input.keyboard": "Keyboard shortcuts",

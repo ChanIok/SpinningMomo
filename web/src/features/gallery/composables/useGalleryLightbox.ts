@@ -617,25 +617,6 @@ export function useGalleryLightbox() {
     store.setLightboxFitMode('contain')
   }
 
-  function showActualSize() {
-    if (isCompareMode.value) {
-      const side = store.lightbox.compare.activeSide
-      if (store.lightbox.compare.syncViewport) {
-        store.setLightboxComparePaneFitMode('left', 'actual')
-        store.setLightboxComparePaneZoom('left', 1)
-        store.setLightboxComparePaneFitMode('right', 'actual')
-        store.setLightboxComparePaneZoom('right', 1)
-      } else {
-        store.setLightboxComparePaneFitMode(side, 'actual')
-        store.setLightboxComparePaneZoom(side, 1)
-      }
-      return
-    }
-
-    store.setLightboxFitMode('actual')
-    store.setLightboxZoom(1)
-  }
-
   function setActualZoom(zoom: number) {
     if (isCompareMode.value) {
       const side = store.lightbox.compare.activeSide
@@ -655,25 +636,6 @@ export function useGalleryLightbox() {
     }
 
     store.rotateLightboxView(deltaDegrees)
-  }
-
-  function toggleFitActual() {
-    if (isCompareMode.value) {
-      const activePane = store.lightbox.compare[store.lightbox.compare.activeSide]
-      if (activePane.fitMode === 'contain') {
-        showActualSize()
-      } else {
-        showFitMode()
-      }
-      return
-    }
-
-    if (store.lightbox.fitMode === 'contain') {
-      showActualSize()
-      return
-    }
-
-    showFitMode()
   }
 
   function goToPrevious() {
@@ -746,10 +708,8 @@ export function useGalleryLightbox() {
     toggleImmersive,
     toggleFilmstrip,
     showFitMode,
-    showActualSize,
     setActualZoom,
     rotateView,
-    toggleFitActual,
     goToPrevious,
     goToNext,
     goToIndex,

@@ -845,18 +845,11 @@ function handleMediaWheel(event: WheelEvent) {
     return
   }
 
-  const target =
-    event.target instanceof Element
-      ? event.target.closest<HTMLElement>('[data-compare-side]')?.dataset.compareSide
-      : undefined
-  const compare = store.lightbox.compare
-  const hoveredFit =
-    target === 'left' || target === 'right' ? compare[target].fitMode : fitMode.value
   const intent = resolveWheel(
     event,
     store.gallerySettings.input.wheelMode,
-    hoveredFit === 'contain',
-    target ?? 'single'
+    fitMode.value === 'contain',
+    isCompareMode.value
   )
   if (intent === 'zoom') return
 
@@ -884,8 +877,7 @@ useGalleryShortcuts(
     rotateRight: () => handleToolbarRotate(90),
     toggleFitActual: () => {
       if (!isZoomableAsset.value) return
-      if (!isCompareMode.value) lightbox.toggleFitActual()
-      else if (fitMode.value === 'contain') handleToolbarActual()
+      if (fitMode.value === 'contain') handleToolbarActual()
       else handleToolbarFit()
     },
     zoomIn: () => {
