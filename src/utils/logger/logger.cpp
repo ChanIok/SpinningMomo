@@ -118,7 +118,12 @@ auto initialize(const std::optional<std::string>& configured_level)
     sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(log_file_path.string(),
                                                                            5 * 1024 * 1024, 3));
 
-    auto logger = std::make_shared<spdlog::logger>("spinning_momo", sinks.begin(), sinks.end());
+    // 使用独立后台日志线程解耦磁盘 I/O，队列满时丢弃最旧条目，避免阻塞音视频等实时线程；
+    // 仍保留 flush_on(trace) 在后台线程内及时落盘，保证排障、打开日志目录与场景测试可立即读到。
+    spdlog::init_thread_pool(8192, 1);
+    auto logger = std::make_shared<spdlog::async_logger>(
+        "spinning_momo", sinks.begin(), sinks.end(), spdlog::thread_pool(),
+        spdlog::async_overflow_policy::overrun_oldest);
 
     logger->set_pattern(core::build_config::is_debug_build()
                             ? "%Y-%m-%d %H:%M:%S.%e [%^%l%$] [%g:%#] %v"
