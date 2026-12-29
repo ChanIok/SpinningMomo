@@ -1,52 +1,42 @@
 # Video Recording
 
-Records video and audio from the target window at the same resolution as the current window size.
+Record gameplay with sound at the same resolution as your game window.
 
-## Starting & Stopping
-
-Click **Record** on the floating window to start, then click again to stop. Default hotkey: `F8`.
+Press `F8` or click **Record** in the floating window to start. Press `F8` or click **Record** again to stop. SpinningMomo saves the video as an MP4 in the same folder as your screenshots.
 
 ## Recording Settings
 
-- **Frame Rate**: 60 FPS by default.
-- **Rate Control**: Quality-based (default, quality 80), constant bitrate, or manual QP.
-- **Codec**: H.264 or H.265.
-- **Encoder Mode**: Auto (default, prefers GPU hardware encoding), forced hardware encoding, or CPU software encoding.
-- **Audio Source**: System Audio (default), Game Audio Only, or No Audio.
-- **Show Cursor**: Whether the mouse cursor is recorded into the video.
-- **Borderless Capture**: Captures only the window client area, excluding the title bar and window borders.
+The default settings (60 FPS, quality 80, H.264) work well for most recordings.
 
-## Auto Split On Resize
+- **Frame rate**: If your game runs at a high frame rate, recording at a higher FPS can make motion look smoother, but it puts more strain on your GPU.
+- **Quality**: Higher quality preserves more detail but creates larger files.
+- **Codec**: H.264 works with more devices and apps. H.265 usually produces smaller files at similar quality.
+- **Audio**: SpinningMomo records system audio by default. You can also record just the game audio or turn audio off.
 
-If the window ratio or resolution changes during recording, the current segment is ended automatically and recording continues at the new size. This prevents a mid-recording size change from stretching or cropping the whole clip. Can be turned off in settings.
+You can also choose whether to include the mouse cursor and window borders in your recording.
 
-## Output Location
+## Resizing the Game Window
 
-Output is an MP4 file, saved to the same output directory as screenshots.
+If you change the window’s aspect ratio or resolution while recording, SpinningMomo saves the current clip and continues recording at the new size. You can turn off automatic splitting in settings.
 
-## HDR
+## High-Resolution and HDR Recording
 
-When enabled, records as HEVC HDR10 video, which requires GPU hardware encoding and the H.265 format. See [HDR Support](./hdr.md).
+For 6K or 8K recording, select **H.265**. Your GPU needs to encode video at that resolution and your drive needs to write it fast enough to keep up.
 
-## High-Resolution Recording
+HDR recording requires a GPU that supports H.265 hardware encoding. See [HDR Support](./hdr.md).
 
-::: warning Hardware & Encoding Limits
-- **Hardware Requirements**: 6K / 8K recording puts heavy demand on GPU encoders and disk write speeds.
-- **Codec Limits**: With GPU hardware encoding, H.264 tops out at roughly 4096 (a limit shared by NVIDIA, AMD, and Intel hardware encoders). For anything above 4K, switch to **H.265** (upper limit around 8192).
+::: tip Seeing a warning about dropped frames?
+Try lowering the recording frame rate or the game window resolution. For high-resolution recordings, lower the frame rate first.
 :::
 
 ## Cloud PCs & Internet Cafes
 
-On certain cloud PCs or diskless systems, if recording shows an **Encoder overloaded** warning or hardware encoding fails, press `Win + X`, select **Terminal (Admin)**, run the command below, and restart SpinningMomo:
+::: details Hardware encoding unavailable?
+If hardware encoding is unavailable on a cloud PC or diskless system, press `Win + X`, select **Terminal (Admin)**, run the command below, and restart SpinningMomo:
 
 ```powershell
 Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name 'PortableOperatingSystem' -Value 0 -Type DWord
 ```
 
 This clears the portable OS flag so Windows does not block GPU hardware encoders.
-
-## Compared to Other Recorders
-
-**Lower overhead**: Capture and encoding run on native Windows pipelines and prefer GPU hardware encoding, with no scene compositing or streaming, so VRAM and system usage stay below general-purpose screen recorders.
-
-For live streaming, multi-track audio, or complex scene compositing, use dedicated tools such as OBS.
+:::

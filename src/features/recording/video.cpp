@@ -11,6 +11,7 @@
 #include "vendor/windows/winrt/windows_foundation.hpp"
 #include "vendor/windows/wrl.hpp"
 
+#include "features/recording/frame_rate.hpp"
 #include "features/recording/mux.hpp"
 #include "features/recording/recording.hpp"
 #include "features/recording/state.hpp"
@@ -983,11 +984,11 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
 
   bool draining = false;
   bool drained = false;
-  bool notified = false;
+  FrameRateMonitor frame_rate;
+  auto& frame_rate_warning_sent = app_state.recording->frame_rate_warning_sent;
   bool write_backlog_notified = false;
   auto drain_started = Clock::now();
   auto next_log = Clock::now() + std::chrono::seconds(1);
-  std::uint64_t last_skipped = 0;
   std::uint64_t last_submitted_update = 0;
   std::uint64_t fresh_submitted = 0;
   std::uint64_t reused_submitted = 0;
@@ -1157,6 +1158,17 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
     if (!draining && session.stop_qpc_100ns.load() < 0 && target >= next) {
       // 只放弃已经过去的时间格；当前格仍可等待额度和空闲纹理槽。
       expire_before(target);
+
+      // 复用画面也算按时提交；只对持续错过录制时间格的情况告警。
+      if (!frame_rate_warning_sent &&
+          check_frame_rate(frame_rate, target, fresh_submitted + reused_submitted, config.fps)) {
+        frame_rate_warning_sent = true;
+        Logger().warn(
+            "Recording frame rate below target: target_fps={} low_seconds={} "
+            "skipped_total={}",
+            config.fps, frame_rate.consecutive_low_seconds, session.video_skipped.load());
+        notify_recording_overload(app_state);
+      }
 
       const auto pts = time::timestamp_for_index(target, config.fps);
       const auto nominal_duration = time::timestamp_for_index(target + 1, config.fps) - pts;
@@ -1369,19 +1381,12 @@ auto run(core::AppState& app_state) -> std::expected<void, std::string> {
       return std::unexpected("Video encoder drain exceeded 30 seconds");
     }
 
-    // 定期（每秒）状态自检、过载告警与统计日志打印
+    // 定期（每秒）状态自检、写入积压告警与统计日志打印
     if (Clock::now() >= next_log) {
       // 检查捕获的目标窗口是否已被关闭
       if (!IsWindow(session.target_window)) {
         return std::unexpected("Recording target window closed");
       }
-
-      const auto skipped = session.video_skipped.load();
-      if (!notified && skipped - last_skipped >= 6) {
-        notified = true;
-        notify_recording_overload(app_state);
-      }
-      last_skipped = skipped;
 
       std::size_t queued;
       std::size_t pcm_frames;

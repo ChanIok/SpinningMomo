@@ -433,13 +433,13 @@ auto open(ID3D11Device* device, const DXGI_ADAPTER_DESC& adapter_desc, const Enc
                               config.width, config.height, min_w, max_w, min_h, max_h)});
   }
 
-  // 读取 P4 + HIGH_QUALITY 预设作为基线，再显式覆盖零 B 帧、零前瞻、单遍与关闭双 AQ
+  // 两种编码格式都以 P3 HQ 为基线，保留预设的参考帧策略。
+  const GUID preset_guid = NV_ENC_PRESET_P3_GUID;
   NV_ENC_PRESET_CONFIG preset_cfg{};
   preset_cfg.version = NV_ENC_PRESET_CONFIG_VER;
   preset_cfg.presetCfg.version = NV_ENC_CONFIG_VER;
   if (const auto status = session.api.nvEncGetEncodePresetConfigEx(
-          session.encoder, codec_guid, NV_ENC_PRESET_P4_GUID, NV_ENC_TUNING_INFO_HIGH_QUALITY,
-          &preset_cfg);
+          session.encoder, codec_guid, preset_guid, NV_ENC_TUNING_INFO_HIGH_QUALITY, &preset_cfg);
       status != NV_ENC_SUCCESS) {
     return std::unexpected(OpenError{
         OpenFailureKind::Failed, format_status(session, "nvEncGetEncodePresetConfigEx", status)});
@@ -529,7 +529,7 @@ auto open(ID3D11Device* device, const DXGI_ADAPTER_DESC& adapter_desc, const Enc
   NV_ENC_INITIALIZE_PARAMS init_params{};
   init_params.version = NV_ENC_INITIALIZE_PARAMS_VER;
   init_params.encodeGUID = codec_guid;
-  init_params.presetGUID = NV_ENC_PRESET_P4_GUID;
+  init_params.presetGUID = preset_guid;
   init_params.tuningInfo = NV_ENC_TUNING_INFO_HIGH_QUALITY;
   init_params.encodeWidth = config.width;
   init_params.encodeHeight = config.height;
@@ -639,8 +639,8 @@ auto open(ID3D11Device* device, const DXGI_ADAPTER_DESC& adapter_desc, const Enc
   session.eos_event_registered = true;
 
   session.summary = std::format(
-      "NVENC native async (API {}.{} / header {}.{}, codec={}, preset=P4, tune=HQ, multipass=off, "
-      "aq=off, B=0, lookahead=0, rc={}, seq_hdr={}B, slots={})",
+      "NVENC native async (API {}.{} / header {}.{}, codec={}, preset=P3, tune=HQ, multipass=off, "
+      "aq=off, B=0, lookahead=0, refs=preset, rc={}, seq_hdr={}B, slots={})",
       session.driver_api_major, session.driver_api_minor, NVENCAPI_MAJOR_VERSION,
       NVENCAPI_MINOR_VERSION, codec_label(config.codec), rate_control_summary(config),
       session.sequence_header.size(), session.slots.size());

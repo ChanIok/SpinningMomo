@@ -270,6 +270,7 @@ auto handle_control_action(core::AppState& app_state,
         return true;
       }
 
+      state.frame_rate_warning_sent = false;
       auto start_result =
           start_desktop_segment(app_state, start_request->target_window, start_request->config);
       if (!start_result) {
@@ -401,7 +402,7 @@ auto join_control_thread(core::AppState& app_state) -> void {
 
 }  // namespace
 
-// 发送编码过载通知
+// 跳帧只能说明录制未达到目标帧率，不能据此认定编码器过载。
 auto notify_recording_overload(core::AppState& state) -> void {
   notify_message(state, state.i18n->texts["message.recording_overload"]);
 }

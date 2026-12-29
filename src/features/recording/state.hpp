@@ -87,6 +87,9 @@ struct RecordingState {
   // 空闲时为空，每段原地构造；发布/销毁使用 control_request_mutex，数据面使用 session.mutex
   std::optional<RecordingSession> session;
 
+  // 用户开录前重置，之后仅视频线程读写；自动切段先等旧线程退出，沿用提示状态。
+  bool frame_rate_warning_sent = false;
+
   std::atomic<bool> control_action_running{false};
   std::atomic<bool> shutdown_requested{false};
   RecordingControlAction pending_action{RecordingControlAction::None};

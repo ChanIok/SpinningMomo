@@ -11,7 +11,7 @@
 namespace embedded_locales {
 
 // Embedded English JSON content as string_view
-// Size: 6466 bytes
+// Size: 6447 bytes
 constexpr std::string_view en_us_json = R"EmbeddedJson({
   "version": "1.0",
 
@@ -89,7 +89,7 @@ constexpr std::string_view en_us_json = R"EmbeddedJson({
   "message.recording_start_failed": "Failed to start recording: ",
   "message.recording_failed": "Recording failed: ",
   "message.recording_stopping": "Recording is stopping and finalizing. Please wait.",
-  "message.recording_overload": "Encoder overloaded. Reduce the resolution or frame rate.",
+  "message.recording_overload": "Frame drops. Lower FPS or resolution.",
   "message.recording_write_backlog": "Recording data is waiting to be written. Recording may fail if the backlog continues. Check the write speed of the save location or lower the recording bitrate.",
   "message.recording_stop_failed": "Failed to stop recording: ",
   "message.gallery_folder_sync_failed": "Automatic gallery sync for this folder has been paused. Resolve the problem, then retry.",

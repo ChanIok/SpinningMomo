@@ -21,6 +21,7 @@ WASAPI → 有界来源PCM → 连续采样时钟/缺口静音 → AAC MFT ─�
 1. **视频流 (`video.cpp`)**：
    * WGC（Windows.Graphics.Capture）帧池固定 2 张，帧到达时唤醒视频线程，裁剪并缓存最新画面；
    * 按目标 FPS 提交画面，WGC 暂无新帧时沿用缓存画面，使用新的时间戳；
+   * 按录制时钟逐秒统计跳帧，复用画面算正常提交。每段前 3 秒只统计；之后连续 3 个完整秒的跳帧率均超过 5% 才提醒。自动切段不重复提醒；
    * Direct3D 11 像素着色器将缓存画面（SDR BGRA 或 HDR scRGB）转换为 BT.709 limited NV12 或 BT.2020/PQ P010；
    * 固定 4 槽位有界纹理池由单一公共主循环驱动两种视频编码后端：
      * **原生异步 NVENC (`utils/media/nvenc`)**：在 `Auto`/`GPU` 模式下，当实际选中的 D3D11 适配器为 NVIDIA、系统目录存在 `nvEncodeAPI64.dll` 且驱动支持 NVENC API ≥ 12.2（Windows 驱动 ≥ 551.76）并满足当前格式/位深/分辨率/异步能力时优先启用。预先注册 4 槽纹理、码流缓冲与完成事件（外加独立 EOS 事件），按空闲槽异步提交、按序非阻塞回收，拷贝至独立 `IMFSample`（仅 IDR 标 `MFSampleExtension_CleanPoint`）后立即归还槽位；通过 `nvEncGetSequenceParams` 写入 `MF_MT_MPEG_SEQUENCE_HEADER` 直通分片 MP4。
@@ -50,6 +51,7 @@ WASAPI → 有界来源PCM → 连续采样时钟/缺口静音 → AAC MFT ─�
 以下为保证录制稳定性与数据完整性不可违背的铁律：
 
 ### 视频与图像
+* **原生 NVENC**：H.264 和 HEVC 统一使用 P3 HQ，沿用预设的参考帧配置。单遍编码，关闭空间和时间 AQ，关键帧间隔为 2 秒。
 * **4 槽有界池，绝不扩容**：编码输入池固定为 4 槽位，杜绝过载时内存无限膨胀。MFT 路径以底层 `IMFTrackedSample` 释放回调为准；原生 NVENC 路径以读完码流、完成 `UnlockBitstream` 与 `UnmapInputResource` 为准。
 * **目标 FPS 不是欠帧队列**：暂时无输入额度或空闲纹理时等待，时间格过期后才跳过；恢复后提交当前画面，不补发历史帧。
 * **零 B 帧重排序**：流水线要求输出 PTS 必须严格等于 DTS 且单调递增（NVENC 显式配置 `frameIntervalP = 1`、`zeroReorderDelay = 1`、`enableLookahead = 0`）。一旦检测到时间戳回退或重排序立刻报错中止。
@@ -74,6 +76,7 @@ WASAPI → 有界来源PCM → 连续采样时钟/缺口静音 → AAC MFT ─�
 | `usecase.cpp` | UI/热键 Toggle 响应、尺寸变更自动切段重启、通知分发、画廊入库收尾 |
 | `recording.cpp` | 单段会话生命周期（`start`/`stop`）、三线程起止屏障、控制动作优先级仲裁 |
 | `video.cpp` | WGC 画面消费、帧节拍步进、D3D11 格式转换、4 槽池调度、原生 NVENC / MFT 双后端编码与 Drain |
+| `frame_rate.hpp` | 按目标帧序号结算每秒提交数，判断录制帧率是否持续不足 |
 | `audio.cpp` | WASAPI 采样接收、时间戳平滑、静音填补、10ms 步进、AAC 编码与 Drain |
 | `mux.cpp` | 256MiB 有界双流交错、SinkWriter 分片写入、Hybrid MP4 原位整理 |
 | `time.cpp` | 统一 100ns QPC 时钟换算、总序号取整与负采样点位置计算 |
