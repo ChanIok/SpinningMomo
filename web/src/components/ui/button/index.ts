@@ -12,7 +12,10 @@ export const buttonVariants = cva(
         destructive:
           'bg-destructive text-destructive-foreground hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40',
         outline:
-          'border bg-background hover:bg-accent hover:text-accent-foreground dark:bg-input/30 dark:border-input dark:hover:bg-input',
+          'bg-foreground/[0.07] text-foreground hover:bg-foreground/[0.12] active:bg-foreground/[0.15] dark:bg-white/[0.09] dark:hover:bg-white/[0.15] dark:active:bg-white/[0.19]',
+        /** 字段触发器：与 Input / SelectTrigger 同源的无边框填充表面，用于取色器、调色板等自定义值选择器 */
+        field:
+          'border border-transparent bg-field font-normal text-foreground transition-[color,background-color,border-color,box-shadow] duration-150 hover:bg-field-hover focus-visible:border-transparent focus-visible:bg-field-focus focus-visible:ring-[2px] focus-visible:ring-ring/35 data-[state=open]:bg-field-focus data-[state=open]:ring-[2px] data-[state=open]:ring-ring/35 dark:focus-visible:ring-ring/40 dark:data-[state=open]:ring-ring/40',
         secondary: 'bg-secondary text-secondary-foreground  hover:bg-secondary/80',
         ghost: 'hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50',
         /** 图库侧栏加号、工具条/灯箱图标按钮等：与 SettingsSidebar 同源 sidebar token */

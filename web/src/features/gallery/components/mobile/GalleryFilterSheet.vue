@@ -167,7 +167,7 @@ const reviewFlagOptions = computed<ReviewFlagOption[]>(() => [
             <Input
               :model-value="searchQuery"
               :placeholder="t('gallery.toolbar.search.placeholder')"
-              class="h-9 rounded-md border-border/40 bg-sidebar-hover/60 pr-8 pl-8 text-xs text-sidebar-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:bg-sidebar-accent/40"
+              class="h-9 pr-8 pl-8 text-xs md:text-xs"
               @update:model-value="updateSearchQuery"
             />
             <button

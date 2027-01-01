@@ -25,7 +25,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
 import ColorPicker from '@/components/ui/color-picker/ColorPicker.vue'
-import { RotateCcw } from '@lucide/vue'
+import { ChevronDown, RotateCcw } from '@lucide/vue'
 import ResetSettingsDialog from './ResetSettingsDialog.vue'
 import OverlayPaletteEditor from './OverlayPaletteEditor.vue'
 import { useI18n } from '@/composables/useI18n'
@@ -291,7 +291,7 @@ const handleClearError = () => {
               </ItemDescription>
             </ItemContent>
             <ItemActions>
-              <Button variant="outline" size="sm" @click="handleBackgroundImageSelect">
+              <Button size="sm" @click="handleBackgroundImageSelect">
                 {{ t('settings.appearance.background.image.selectButton') }}
               </Button>
               <Button
@@ -321,17 +321,20 @@ const handleClearError = () => {
               >
                 <PopoverTrigger as-child>
                   <Button
-                    variant="outline"
+                    variant="field"
                     size="sm"
-                    class="h-9 w-[13rem] justify-start gap-2 px-2 font-mono text-xs"
+                    class="h-9 w-52 justify-start gap-2.5 px-2.5 font-mono text-xs has-[>svg]:px-2.5 data-[state=open]:[&_svg]:rotate-180 data-[state=open]:[&_svg]:opacity-100"
                   >
                     <div
-                      class="h-5 w-8 shrink-0 rounded-sm border border-border/70"
+                      class="h-5 w-10 shrink-0 rounded-sm ring-1 ring-black/10 ring-inset dark:ring-white/15"
                       :style="{ backgroundColor: primaryColorDraft }"
                     />
-                    <span class="text-muted-foreground">
+                    <span class="text-foreground">
                       {{ primaryColorDraft }}
                     </span>
+                    <ChevronDown
+                      class="ml-auto size-4 text-muted-foreground opacity-50 transition-transform duration-200"
+                    />
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent align="end" class="w-auto p-3">

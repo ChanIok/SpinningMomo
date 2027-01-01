@@ -33,6 +33,9 @@
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-field: var(--field);
+  --color-field-hover: var(--field-hover);
+  --color-field-focus: var(--field-focus);
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
@@ -114,8 +117,11 @@
   --accent-foreground: var(--foreground);
   --destructive: #c72e0f;
   --destructive-foreground: #ffffff;
-  --border: rgb(0 0 0 / 0.1);
+  --border: rgb(0 0 0 / 0.05);
   --input: rgb(0 0 0 / 0.1);
+  --field: rgb(0 0 0 / 0.05);
+  --field-hover: rgb(0 0 0 / 0.08);
+  --field-focus: rgb(255 255 255 / 0.92);
   --ring: #c66900;
   --sidebar: var(--surface-middle);
   --sidebar-foreground: #2e2e2e;
@@ -186,8 +192,11 @@ body,
   --accent-foreground: #ececec;
   --destructive: #f85149;
   --destructive-foreground: #ffffff;
-  --border: #ffffff1a;
+  --border: rgb(255 255 255 / 0.08);
   --input: #ffffff1a;
+  --field: rgb(0 0 0 / 0.26);
+  --field-hover: rgb(0 0 0 / 0.36);
+  --field-focus: rgb(0 0 0 / 0.44);
   --ring: #f5a623;
   --sidebar: var(--surface-middle);
   --sidebar-foreground: #ececec;

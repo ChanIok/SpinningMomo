@@ -193,10 +193,10 @@ useEventListener(document, 'auxclick', handleSideButtonNavigationGuard, { captur
     <div
       :class="
         cn(
-          'flex h-9 w-full items-center justify-center rounded-md border border-input bg-transparent px-3 py-1 text-sm transition-colors outline-none select-none dark:bg-input/30',
+          'flex h-9 w-full items-center justify-center rounded-md border border-transparent bg-field px-3 py-1 text-sm transition-[color,background-color,border-color,box-shadow] duration-150 outline-none select-none focus-visible:bg-field-focus focus-visible:ring-[2px] focus-visible:ring-ring/35 dark:focus-visible:ring-ring/40',
           isRecording
-            ? 'border-primary font-medium text-primary'
-            : 'text-foreground hover:border-primary/50 dark:hover:border-primary/80'
+            ? 'bg-field-focus font-medium text-primary ring-[2px] ring-ring/35 dark:ring-ring/40'
+            : 'text-foreground hover:bg-field-hover'
         )
       "
       @click="startRecording"

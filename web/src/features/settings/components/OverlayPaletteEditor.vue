@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { HTMLAttributes } from 'vue'
 import { ref, watch, computed } from 'vue'
-import { Check, Palette } from '@lucide/vue'
+import { Check, ChevronDown } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -159,22 +159,23 @@ const handleSampleFromWallpaper = () => {
   <Popover>
     <PopoverTrigger as-child>
       <Button
-        variant="outline"
+        variant="field"
         size="sm"
         :class="
           cn(
-            'h-9 w-[13rem] justify-start gap-2 px-2',
-            'border-border/80 bg-transparent hover:bg-accent',
+            'h-9 w-52 justify-start gap-2.5 px-2.5 has-[>svg]:px-2.5 data-[state=open]:[&_svg]:rotate-180 data-[state=open]:[&_svg]:opacity-100',
             props.class
           )
         "
       >
         <div
-          class="h-5 w-14 shrink-0 rounded-sm border border-border/70"
+          class="h-5 w-10 shrink-0 rounded-sm ring-1 ring-black/10 ring-inset dark:ring-white/15"
           :style="triggerPreviewStyle"
         />
-        <span class="text-xs text-muted-foreground">{{ modeLabel }}</span>
-        <Palette class="ml-auto h-4 w-4 text-muted-foreground" />
+        <span class="text-xs text-foreground">{{ modeLabel }}</span>
+        <ChevronDown
+          class="ml-auto size-4 text-muted-foreground opacity-50 transition-transform duration-200"
+        />
       </Button>
     </PopoverTrigger>
 
@@ -197,8 +198,8 @@ const handleSampleFromWallpaper = () => {
         </div>
         <ToggleGroup
           type="single"
-          variant="outline"
           size="sm"
+          class="w-full gap-1 rounded-md bg-field p-1"
           :model-value="String(localPalette.mode)"
           @update:model-value="(value) => handleModeChange(value)"
         >
@@ -206,7 +207,7 @@ const handleSampleFromWallpaper = () => {
             v-for="option in modeOptions"
             :key="option.value"
             :value="String(option.value)"
-            class="px-2 text-xs"
+            class="h-7 flex-1 rounded-sm px-2 text-xs text-muted-foreground transition-colors first:rounded-sm last:rounded-sm hover:bg-transparent hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs dark:data-[state=on]:bg-white/14"
           >
             {{ t(option.labelKey) }}
           </ToggleGroupItem>
@@ -215,7 +216,7 @@ const handleSampleFromWallpaper = () => {
 
       <div class="space-y-2">
         <div
-          class="h-16 rounded-md border border-border/70"
+          class="h-16 rounded-md ring-1 ring-black/10 ring-inset dark:ring-white/15"
           :style="{ backgroundImage: buildOverlayGradient(localPalette) }"
         />
 
@@ -226,8 +227,10 @@ const handleSampleFromWallpaper = () => {
             type="button"
             :class="
               cn(
-                'relative h-7 w-7 rounded-full border border-border/80 transition-all',
-                activeColorIndex === index && 'ring-2 ring-primary/70 ring-offset-1'
+                'relative h-7 w-7 rounded-full transition-all',
+                activeColorIndex === index
+                  ? 'ring-2 ring-primary/70 ring-offset-1'
+                  : 'ring-1 ring-black/12 ring-inset dark:ring-white/18'
               )
             "
             :style="{ backgroundColor: color }"
@@ -239,7 +242,7 @@ const handleSampleFromWallpaper = () => {
             <PopoverTrigger as-child>
               <button
                 type="button"
-                class="relative h-9 w-11 shrink-0 cursor-pointer overflow-hidden rounded-md border border-input focus:ring-2 focus:ring-primary/50 focus:outline-none"
+                class="relative h-9 w-11 shrink-0 cursor-pointer overflow-hidden rounded-md ring-1 ring-black/12 ring-inset focus:ring-2 focus:ring-primary/50 focus:outline-none dark:ring-white/18"
               >
                 <div class="h-full w-full" :style="{ backgroundColor: currentColor }" />
               </button>

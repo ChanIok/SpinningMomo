@@ -241,7 +241,7 @@ function getDayButtonClass(day: CalendarDate): string[] {
     <div class="mb-2 flex h-8 items-center justify-between gap-2">
       <button
         type="button"
-        class="inline-flex size-7 items-center justify-center rounded-md border border-input bg-transparent text-foreground opacity-60 transition-colors hover:bg-accent hover:text-accent-foreground hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
+        class="inline-flex size-7 items-center justify-center rounded-md bg-field text-foreground/75 transition-colors hover:bg-field-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         @mousedown.prevent
         @click="goToPreviousMonth"
       >
@@ -296,7 +296,7 @@ function getDayButtonClass(day: CalendarDate): string[] {
 
       <button
         type="button"
-        class="inline-flex size-7 items-center justify-center rounded-md border border-input bg-transparent text-foreground opacity-60 transition-colors hover:bg-accent hover:text-accent-foreground hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
+        class="inline-flex size-7 items-center justify-center rounded-md bg-field text-foreground/75 transition-colors hover:bg-field-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         @mousedown.prevent
         @click="goToNextMonth"
       >

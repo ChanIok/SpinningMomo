@@ -25,9 +25,9 @@ const modelValue = useVModel(props, 'modelValue', emits, {
     data-slot="input"
     :class="
       cn(
-        'flex h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base transition-colors outline-none selection:bg-primary selection:text-primary-foreground file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground hover:border-primary/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm dark:bg-input/30 dark:hover:border-primary/80',
-        'focus-visible:border-ring focus-visible:ring-[1px] focus-visible:ring-ring/50',
-        'aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40',
+        'flex h-9 w-full min-w-0 rounded-md border border-transparent bg-field px-3 py-1 text-base text-foreground transition-[color,background-color,border-color,box-shadow] duration-150 outline-none selection:bg-primary selection:text-primary-foreground file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground/75 read-only:cursor-default hover:bg-field-hover read-only:hover:bg-field disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm',
+        'focus-visible:bg-field-focus focus-visible:ring-[2px] focus-visible:ring-ring/35 dark:focus-visible:ring-ring/40',
+        'aria-invalid:border-destructive/70 aria-invalid:bg-destructive/8 aria-invalid:ring-[2px] aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/30',
         props.class
       )
     "

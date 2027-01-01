@@ -85,10 +85,10 @@ const handleToggle = (id: string, enabled: boolean) => {
 
 const createGhost = (source: HTMLElement, rect: DOMRect, initialTop: number): HTMLElement => {
   const ghost = source.cloneNode(true) as HTMLElement
-  ghost.classList.add('draggable-ghost')
+  ghost.classList.add('draggable-ghost', 'menu-blur-surface')
 
   // Remove Tailwind classes that would override our styles
-  ghost.classList.remove('surface-top', 'hover:bg-accent/50')
+  ghost.classList.remove('surface-top', 'hover:bg-sidebar-hover')
 
   ghost.style.cssText = `
         position: fixed;
@@ -287,7 +287,7 @@ onUnmounted(() => {
           <div
             v-for="item in items"
             :key="item.id"
-            class="draggable-item group flex cursor-grab items-center justify-between rounded-md p-2.5 transition-colors hover:bg-accent active:cursor-grabbing"
+            class="draggable-item group flex cursor-grab items-center justify-between rounded-md p-2.5 transition-colors duration-150 ease-out hover:bg-sidebar-hover active:cursor-grabbing"
             :class="{
               'is-dragging-source': draggingId === item.id,
             }"
@@ -356,7 +356,7 @@ onUnmounted(() => {
           v-else
           variant="outline"
           size="sm"
-          class="w-full border-dashed hover:border-primary hover:text-primary"
+          class="w-full border border-dashed border-border/80 bg-transparent hover:border-primary/60 hover:bg-field hover:text-primary"
           @click="isAdding = true"
         >
           <Plus class="mr-2 h-4 w-4" />
@@ -393,10 +393,7 @@ onUnmounted(() => {
 
 /* Ghost element styles (applied via JS, but kept here for reference) */
 :global(.draggable-ghost) {
-  /* Use color-mix to handle transparency for oklch variables */
-  background: color-mix(in srgb, var(--accent), transparent 50%);
-  border: 1px solid color-mix(in srgb, var(--primary), transparent 80%);
-  border-radius: 0.375rem;
-  opacity: 0.9;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
 }
 </style>

@@ -519,7 +519,7 @@ const enterMainInterface = async () => {
                     @update:model-value="(v) => (language = String(v))"
                   >
                     <SelectTrigger
-                      class="surface-top h-11 w-full cursor-default justify-center gap-2 rounded-sm text-center"
+                      class="h-11 w-full cursor-default justify-center gap-2 rounded-sm text-center"
                     >
                       <SelectValue />
                     </SelectTrigger>

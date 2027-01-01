@@ -67,7 +67,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 <template>
   <div
-    class="flex h-8 w-full items-center gap-2 rounded-md border border-sidebar-border bg-sidebar-accent/40 text-sidebar-foreground transition-all focus-within:border-primary/60 focus-within:bg-sidebar-accent/70 focus-within:ring-1 focus-within:ring-primary/40"
+    class="flex h-8 w-full items-center gap-2 rounded-md border border-transparent bg-field text-sidebar-foreground transition-[color,background-color,border-color,box-shadow] duration-150 focus-within:bg-field-focus focus-within:ring-[2px] focus-within:ring-ring/35 hover:bg-field-hover dark:focus-within:ring-ring/40"
     :style="{ paddingLeft: `${depth * 12 + 7}px`, paddingRight: '7px' }"
   >
     <!-- 文件夹图标 -->

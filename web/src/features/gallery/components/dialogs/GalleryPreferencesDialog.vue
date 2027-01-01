@@ -39,8 +39,7 @@ const activeTab = ref<PreferencesTab>('view')
 // 暗色沿用全站 --surface-top（10% 白色叠加）。
 const cardClass =
   'rounded-md border-0 bg-muted/65 px-4 py-3.5 shadow-none dark:bg-surface-top [&_[data-slot=item-description]]:text-xs'
-const selectTriggerClass =
-  'w-36 border-0 bg-background shadow-none hover:bg-background/80 dark:bg-popover dark:hover:bg-popover/80'
+const selectTriggerClass = 'w-36'
 
 const isInfinityNikkiEnabled = computed(
   () => settingsStore.appSettings.extensions.infinityNikki.enable
